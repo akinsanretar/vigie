@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Vigie : mémoire personnelle, jamais publiée
+memoire_vigie.json
