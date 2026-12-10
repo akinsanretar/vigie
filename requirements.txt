@@ -1,2 +1,6 @@
 requests
 python-dotenv
+edge-tts
+pygame
+sounddevice
+numpy
