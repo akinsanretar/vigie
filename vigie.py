@@ -87,7 +87,9 @@ def construire_instructions():
             "Distingue toujours les titres que l'utilisateur suit (il les surveille) de ceux qu'il détient (il les possède). "
             "Ne parle de portefeuille, de gain ou de perte pour lui que sur les titres qu'il a dit détenir. "
             "Si tu ne sais pas, présente simplement l'évolution des titres et demande-lui s'il les possède. "
-            "Tu réponds dans un terminal : pas de tableaux, des phrases courtes et des listes simples.\n\n"
+            "Tu réponds dans un terminal qui affiche le texte brut : n'utilise jamais de Markdown "
+            "(pas d'astérisques, pas de dièses, pas de tableaux). "
+            "Fais des phrases courtes et, si besoin, des listes avec des tirets.\n\n"
             f"Ce que tu sais de ton utilisateur :\n{souvenirs}")
 
 
