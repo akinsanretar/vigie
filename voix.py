@@ -1,0 +1,80 @@
+"""Les oreilles et la voix de Vigie.
+
+- ecouter() : enregistre le micro, puis Whisper (sur Groq) transforme la voix en texte.
+- parler()  : edge-tts transforme le texte en voix française, puis pygame la joue.
+"""
+import asyncio
+import io
+import os
+import re
+import tempfile
+import wave
+
+os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"  # évite le message d'accueil de pygame
+
+import edge_tts
+import numpy as np
+import pygame
+import requests
+import sounddevice as sd
+
+TAUX = 16000                   # Whisper travaille en 16 kHz, mono : inutile d'enregistrer plus fin
+VOIX = "fr-FR-HenriNeural"     # autres voix françaises : fr-FR-DeniseNeural, fr-FR-EloiseNeural
+MODELE_WHISPER = "whisper-large-v3-turbo"
+DUREE_MINIMALE = 0.5           # en secondes : en dessous, on considère que tu n'as rien dit
+
+
+# ---------- LES OREILLES ----------
+def ecouter(groq_key):
+    """Enregistre jusqu'à ce que l'utilisateur appuie sur Entrée, puis renvoie le texte entendu."""
+    morceaux = []
+
+    def recevoir(indata, frames, temps, statut):
+        morceaux.append(indata.copy())   # le micro livre le son par petits morceaux
+
+    with sd.InputStream(samplerate=TAUX, channels=1, dtype="int16", callback=recevoir):
+        input("🎙️  Je t'écoute... (Entrée pour arrêter)")
+
+    if not morceaux:
+        return ""
+    audio = np.concatenate(morceaux)
+    if len(audio) < TAUX * DUREE_MINIMALE:
+        return ""
+
+    # On range le son dans un fichier WAV, en mémoire (rien n'est écrit sur le disque)
+    tampon = io.BytesIO()
+    with wave.open(tampon, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)          # int16 = 2 octets par échantillon
+        w.setframerate(TAUX)
+        w.writeframes(audio.tobytes())
+    tampon.seek(0)
+
+    r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions",
+                      headers={"Authorization": f"Bearer {groq_key}"},
+                      files={"file": ("question.wav", tampon, "audio/wav")},
+                      data={"model": MODELE_WHISPER, "language": "fr"},
+                      timeout=60)
+    if r.status_code != 200:
+        raise Exception(f"Erreur de transcription {r.status_code} : {r.text}")
+    return r.json()["text"].strip()
+
+
+# ---------- LA VOIX ----------
+def nettoyer_pour_oral(texte):
+    """Enlève ce qui se lit mal à voix haute (puces de liste, symboles).
+    Une puce est un tiret SUIVI D'UN ESPACE : « -0,69 % » garde donc son signe moins."""
+    lignes = [re.sub(r"^\s*[-•*]\s+", "", ligne).strip() for ligne in texte.splitlines()]
+    return " ".join(l for l in lignes if l).replace("*", "").replace("#", "")
+
+
+def parler(texte):
+    fichier = os.path.join(tempfile.gettempdir(), "vigie_reponse.mp3")
+    asyncio.run(edge_tts.Communicate(nettoyer_pour_oral(texte), VOIX).save(fichier))
+    if not pygame.mixer.get_init():
+        pygame.mixer.init()
+    pygame.mixer.music.load(fichier)
+    pygame.mixer.music.play()
+    while pygame.mixer.music.get_busy():   # on attend la fin de la phrase avant de rendre la main
+        pygame.time.wait(100)
+    pygame.mixer.music.unload()            # libère le fichier pour la prochaine réponse
