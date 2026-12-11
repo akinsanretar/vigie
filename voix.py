@@ -27,7 +27,8 @@ DUREE_MINIMALE = 0.5           # en secondes : en dessous, on considère que tu 
 # Ajoute ici les mots qu'il transcrit mal (max ~224 tokens).
 VOCABULAIRE = ("Conversation avec Vigie, mon assistant personnel. Bourse : ETF, PEA, action, cours, "
                "Nvidia, Apple, Microsoft, Trade Republic, je détiens, je suis ce titre. "
-               "Météo, agenda, mails, briefing du matin.")
+               "Veille : quoi de neuf sur l'IA, les agents IA, l'intelligence artificielle, "
+               "la relation client, les chatbots. Météo, agenda, mails, briefing du matin.")
 
 
 # ---------- LES OREILLES ----------
