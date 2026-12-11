@@ -232,8 +232,13 @@ def nettoyer_markdown(texte):
 
 
 # ---------- LA BOUCLE : observer -> décider -> agir ----------
-def agent(question, historique):
-    """historique = la mémoire courte : les échanges de la conversation en cours."""
+def afficher_outil(nom, args):
+    print(f"  🔧 {nom}({args})")
+
+
+def agent(question, historique, evenement=afficher_outil):
+    """historique = la mémoire courte : les échanges de la conversation en cours.
+    evenement = qui prévenir quand Vigie utilise une main (le terminal, ou l'interface)."""
     historique = historique + [{"role": "user", "content": question}]
     for tour in range(8):   # un briefing enchaîne plusieurs outils
         messages = [{"role": "system", "content": construire_instructions()}] + historique
@@ -247,7 +252,7 @@ def agent(question, historique):
         for appel in reponse["tool_calls"]:
             nom = appel["function"]["name"]
             args = json.loads(appel["function"]["arguments"])
-            print(f"  🔧 {nom}({args})")
+            evenement(nom, args)
             try:
                 resultat = fonctions[nom](**args) if nom in fonctions else {"erreur": f"Outil inconnu : {nom}"}
             except Exception as e:   # une main qui échoue ne fait pas tomber tout l'agent
