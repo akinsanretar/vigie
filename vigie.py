@@ -34,6 +34,49 @@ def obtenir_cours(symbole):
             "variation_jour_pct": d["dp"], "cloture_veille": d["pc"]}
 
 
+# Données météo : Open-Meteo.com (licence CC BY 4.0), gratuit et sans clé pour un usage non commercial.
+# Les codes météo internationaux (WMO), traduits en français :
+CODES_METEO = {
+    0: "ciel dégagé", 1: "plutôt dégagé", 2: "partiellement nuageux", 3: "couvert",
+    45: "brouillard", 48: "brouillard givrant",
+    51: "bruine faible", 53: "bruine", 55: "bruine forte", 56: "bruine verglaçante", 57: "bruine verglaçante forte",
+    61: "pluie faible", 63: "pluie", 65: "forte pluie", 66: "pluie verglaçante", 67: "forte pluie verglaçante",
+    71: "neige faible", 73: "neige", 75: "forte neige", 77: "grains de neige",
+    80: "averses faibles", 81: "averses", 82: "averses violentes", 85: "averses de neige", 86: "fortes averses de neige",
+    95: "orage", 96: "orage avec grêle", 99: "orage violent avec grêle",
+}
+
+
+def obtenir_meteo(ville):
+    # 1. Trouver les coordonnées de la ville (géocodage)
+    recherche = requests.get("https://geocoding-api.open-meteo.com/v1/search",
+                             params={"name": ville, "count": 1, "language": "fr"}, timeout=15).json()
+    if not recherche.get("results"):
+        return {"erreur": f"Ville introuvable : {ville}"}
+    lieu = recherche["results"][0]
+    # 2. Demander la météo à ces coordonnées
+    d = requests.get("https://api.open-meteo.com/v1/forecast", params={
+        "latitude": lieu["latitude"], "longitude": lieu["longitude"],
+        "timezone": "auto", "forecast_days": 2,
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        "daily": "weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max",
+    }, timeout=15).json()
+    maintenant, jours = d["current"], d["daily"]
+
+    def jour(i):
+        return {"date": jours["time"][i],
+                "temps": CODES_METEO.get(jours["weather_code"][i], "inconnu"),
+                "min_c": jours["temperature_2m_min"][i], "max_c": jours["temperature_2m_max"][i],
+                "risque_pluie_pct": jours["precipitation_probability_max"][i]}
+
+    return {"lieu": f"{lieu['name']} ({lieu.get('admin1', '')}, {lieu.get('country', '')})",
+            "maintenant": {"temperature_c": maintenant["temperature_2m"],
+                           "ressenti_c": maintenant["apparent_temperature"],
+                           "temps": CODES_METEO.get(maintenant["weather_code"], "inconnu"),
+                           "vent_kmh": maintenant["wind_speed_10m"]},
+            "aujourd_hui": jour(0), "demain": jour(1)}
+
+
 # ---------- LA MÉMOIRE LONGUE (d'une conversation à l'autre) ----------
 def charger_memoire():
     if os.path.exists(FICHIER_MEMOIRE):
@@ -61,6 +104,15 @@ outils = [
                 "description": "Ticker boursier, ex : AAPL (Apple), NVDA (Nvidia)"}},
             "required": ["symbole"]}}},
     {"type": "function", "function": {
+        "name": "obtenir_meteo",
+        "description": "Donne la météo actuelle, d'aujourd'hui et de demain pour une ville "
+                       "(température, ressenti, ciel, risque de pluie, vent).",
+        "parameters": {"type": "object",
+            "properties": {"ville": {"type": "string",
+                "description": "Nom de la ville, ex : Noisy-le-Grand. Si l'utilisateur ne la précise pas, "
+                               "prends celle qu'il t'a indiquée dans ce que tu sais de lui."}},
+            "required": ["ville"]}}},
+    {"type": "function", "function": {
         "name": "se_souvenir",
         "description": "Enregistre durablement une information sur l'utilisateur "
                        "(portefeuille, goûts, habitudes) pour les prochaines conversations.",
@@ -72,7 +124,7 @@ outils = [
 ]
 
 # Le standard : relie le nom choisi par le cerveau à la vraie fonction Python
-fonctions = {"obtenir_cours": obtenir_cours, "se_souvenir": se_souvenir}
+fonctions = {"obtenir_cours": obtenir_cours, "obtenir_meteo": obtenir_meteo, "se_souvenir": se_souvenir}
 
 
 # ---------- LES INSTRUCTIONS (reconstruites à chaque tour) ----------
@@ -87,6 +139,7 @@ def construire_instructions():
             "Distingue toujours les titres que l'utilisateur suit (il les surveille) de ceux qu'il détient (il les possède). "
             "Ne parle de portefeuille, de gain ou de perte pour lui que sur les titres qu'il a dit détenir. "
             "Si tu ne sais pas, présente simplement l'évolution des titres et demande-lui s'il les possède. "
+            "Pour la météo, utilise obtenir_meteo ; si tu ne connais pas sa ville, demande-la-lui. "
             "Tu réponds dans un terminal qui affiche le texte brut : n'utilise jamais de Markdown "
             "(pas d'astérisques, pas de dièses, pas de tableaux). "
             "Fais des phrases courtes et, si besoin, des listes avec des tirets.\n\n"
@@ -120,7 +173,10 @@ def agent(question, historique):
             nom = appel["function"]["name"]
             args = json.loads(appel["function"]["arguments"])
             print(f"  🔧 {nom}({args})")
-            resultat = fonctions[nom](**args) if nom in fonctions else {"erreur": f"Outil inconnu : {nom}"}
+            try:
+                resultat = fonctions[nom](**args) if nom in fonctions else {"erreur": f"Outil inconnu : {nom}"}
+            except Exception as e:   # une main qui échoue ne fait pas tomber tout l'agent
+                resultat = {"erreur": f"L'outil {nom} a échoué : {e}"}
             historique.append({"role": "tool", "tool_call_id": appel["id"],
                                "content": json.dumps(resultat, ensure_ascii=False)})
     return "Je n'ai pas réussi à conclure.", historique
