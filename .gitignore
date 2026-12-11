@@ -224,3 +224,6 @@ __marimo__/
 
 # Vigie : mémoire personnelle, jamais publiée
 memoire_vigie.json
+
+# Vigie : modèles de reconnaissance vocale téléchargés (trop lourds pour Git)
+modeles/
