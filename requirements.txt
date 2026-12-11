@@ -1,5 +1,6 @@
 requests
 python-dotenv
+feedparser
 edge-tts
 pygame
 sounddevice
