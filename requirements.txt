@@ -5,3 +5,5 @@ edge-tts
 pygame
 sounddevice
 numpy
+pywebview
+keyboard
