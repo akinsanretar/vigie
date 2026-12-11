@@ -108,8 +108,10 @@ class Oreille:
             import vosk
             vosk.SetLogLevel(-1)
             modele = vosk.Model(dossier_modele)
-            # Si un mot manque au vocabulaire du modèle, on écoute librement au lieu d'imposer la grammaire
-            grammaire_ok = all(modele.find_word(m) != -1 for m in ("dis", "vigie", "stop"))
+            # Si un mot manque au vocabulaire du modèle, on écoute librement au lieu d'imposer la grammaire.
+            # (Le nom de la méthode varie selon les versions de Vosk : on prend celle qui existe.)
+            chercher = getattr(modele, "vosk_model_find_word", None) or getattr(modele, "find_word", None)
+            grammaire_ok = chercher is None or all(chercher(m) != -1 for m in ("dis", "vigie", "stop"))
             self._reco = (vosk.KaldiRecognizer(modele, TAUX, json.dumps(self.GRAMMAIRE)) if grammaire_ok
                           else vosk.KaldiRecognizer(modele, TAUX))
             self.reveil_disponible = True
