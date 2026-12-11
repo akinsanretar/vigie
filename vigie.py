@@ -221,6 +221,16 @@ def appeler_cerveau(messages):
     return r.json()["choices"][0]["message"]
 
 
+# ---------- LE FILET DE SÉCURITÉ DU FORMAT ----------
+# La consigne « pas de Markdown » augmente les chances, mais ne garantit rien.
+# Ce qui doit être garanti se code : on nettoie donc la réponse avant de l'afficher.
+def nettoyer_markdown(texte):
+    texte = re.sub(r"\*\*(.+?)\*\*", r"\1", texte)                     # **gras**
+    texte = re.sub(r"__(.+?)__", r"\1", texte)                         # __gras__
+    texte = re.sub(r"^[ \t]*#{1,6}[ \t]*", "", texte, flags=re.MULTILINE)  # # titres
+    return texte.replace("`", "")                                      # `code`
+
+
 # ---------- LA BOUCLE : observer -> décider -> agir ----------
 def agent(question, historique):
     """historique = la mémoire courte : les échanges de la conversation en cours."""
@@ -229,8 +239,9 @@ def agent(question, historique):
         messages = [{"role": "system", "content": construire_instructions()}] + historique
         reponse = appeler_cerveau(messages)
         if not reponse.get("tool_calls"):
-            historique.append({"role": "assistant", "content": reponse["content"]})
-            return reponse["content"], historique
+            texte = nettoyer_markdown(reponse.get("content") or "")
+            historique.append({"role": "assistant", "content": texte})
+            return texte, historique
         historique.append({"role": "assistant", "content": reponse.get("content") or "",
                            "tool_calls": reponse["tool_calls"]})
         for appel in reponse["tool_calls"]:
