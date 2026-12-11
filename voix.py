@@ -23,6 +23,12 @@ VOIX = "fr-FR-HenriNeural"     # autres voix françaises : fr-FR-DeniseNeural, f
 MODELE_WHISPER = "whisper-large-v3-turbo"
 DUREE_MINIMALE = 0.5           # en secondes : en dessous, on considère que tu n'as rien dit
 
+# Indice de vocabulaire pour Whisper : il oriente sa façon d'entendre le jargon de nos conversations.
+# Ajoute ici les mots qu'il transcrit mal (max ~224 tokens).
+VOCABULAIRE = ("Conversation avec Vigie, mon assistant personnel. Bourse : ETF, PEA, action, cours, "
+               "Nvidia, Apple, Microsoft, Trade Republic, je détiens, je suis ce titre. "
+               "Météo, agenda, mails, briefing du matin.")
+
 
 # ---------- LES OREILLES ----------
 def ecouter(groq_key):
@@ -53,7 +59,7 @@ def ecouter(groq_key):
     r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions",
                       headers={"Authorization": f"Bearer {groq_key}"},
                       files={"file": ("question.wav", tampon, "audio/wav")},
-                      data={"model": MODELE_WHISPER, "language": "fr"},
+                      data={"model": MODELE_WHISPER, "language": "fr", "prompt": VOCABULAIRE},
                       timeout=60)
     if r.status_code != 200:
         raise Exception(f"Erreur de transcription {r.status_code} : {r.text}")
