@@ -1,15 +1,19 @@
 """Les oreilles et la voix de Vigie.
 
-- Enregistreur : démarre et arrête le micro à la demande (bouton, raccourci ou touche Entrée),
-  et mesure le niveau sonore pour animer l'interface.
+- Oreille       : le micro toujours ouvert de l'application de bureau (réveil « Dis Vigie »,
+                  fin de phrase détectée au silence, interruption en disant « Vigie »).
+- Enregistreur  : micro simple qu'on démarre et arrête à la main (mode terminal).
 - transcrire()  : Whisper (sur Groq) transforme la voix en texte.
 - parler()      : edge-tts transforme le texte en voix française, puis pygame la joue.
 """
 import asyncio
 import io
+import json
 import os
+import queue
 import re
 import tempfile
+import threading
 import wave
 
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"  # évite le message d'accueil de pygame
@@ -81,6 +85,100 @@ def transcrire(morceaux, groq_key):
     return r.json()["text"].strip()
 
 
+class Oreille:
+    """Le micro toujours ouvert de Vigie. Il fonctionne par modes :
+
+    veille   : il n'écoute QUE « Dis Vigie », avec un petit modèle local (Vosk).
+               Aucun son ne quitte l'ordinateur dans ce mode.
+    question : il enregistre ta phrase et repère quand tu as fini (une seconde de silence).
+    parole   : Vigie parle ; il guette « Vigie » pour te laisser l'interrompre.
+    attente  : Vigie réfléchit ; il n'analyse rien.
+    coupe    : micro coupé par toi ; il n'analyse rien.
+    """
+    GRAMMAIRE = ["dis vigie", "stop vigie", "vigie", "[unk]"]   # les seuls mots que Vosk cherche
+    FIN_SILENCE = 1.0      # secondes de silence = fin de ta phrase
+    DUREE_MAX = 15         # durée maximale d'une question, en secondes
+    ATTENTE_MAX = 6        # si tu ne dis rien après le réveil, on abandonne
+
+    def __init__(self, dossier_modele, sur_reveil, sur_question, sur_interruption):
+        self._sur_reveil, self._sur_question, self._sur_interruption = sur_reveil, sur_question, sur_interruption
+        self.reveil_disponible = False
+        self._reco = None
+        if os.path.isdir(dossier_modele):
+            import vosk
+            vosk.SetLogLevel(-1)
+            modele = vosk.Model(dossier_modele)
+            # Si un mot manque au vocabulaire du modèle, on écoute librement au lieu d'imposer la grammaire
+            grammaire_ok = all(modele.find_word(m) != -1 for m in ("dis", "vigie", "stop"))
+            self._reco = (vosk.KaldiRecognizer(modele, TAUX, json.dumps(self.GRAMMAIRE)) if grammaire_ok
+                          else vosk.KaldiRecognizer(modele, TAUX))
+            self.reveil_disponible = True
+        self.mode = "veille"
+        self.niveau = 0.0
+        self._bruit = 0.02          # niveau du bruit de fond de la pièce, appris en continu
+        self._finir = False
+        self._file = queue.Queue()
+        self._flux = sd.InputStream(samplerate=TAUX, channels=1, dtype="int16", blocksize=1600,
+                                    callback=self._recevoir)
+        threading.Thread(target=self._boucle, daemon=True).start()
+        self._flux.start()
+
+    def _recevoir(self, indata, frames, temps, statut):
+        self._file.put(indata.copy())   # le plus léger possible : l'analyse se fait dans _boucle
+
+    def changer_mode(self, mode):
+        if self._reco:
+            self._reco.Reset()
+        if mode == "question":
+            self._morceaux, self._duree, self._silence, self._a_parle, self._finir = [], 0.0, 0.0, False, False
+            self._pic = 0.0
+        self.mode = mode
+
+    def terminer_question(self):
+        """Fin manuelle (bouton ou raccourci), sans attendre le silence."""
+        self._finir = True
+
+    def _entend_vigie(self, texte):
+        return any(m in texte for m in ("vigie", "vigi", "vichy"))
+
+    def _boucle(self):
+        while True:
+            bloc = self._file.get()
+            volume = float(np.sqrt(np.mean(bloc.astype(np.float32) ** 2))) / 3000
+            self.niveau = min(1.0, volume)
+            mode = self.mode
+            if mode in ("veille", "attente", "coupe"):
+                self._bruit = 0.9 * self._bruit + 0.1 * volume      # on apprend le bruit de fond de la pièce
+            if mode in ("veille", "parole") and self._reco:
+                fini = self._reco.AcceptWaveform(bloc.tobytes())
+                res = json.loads(self._reco.Result() if fini else self._reco.PartialResult())
+                texte = res.get("text") or res.get("partial") or ""
+                if mode == "veille" and "dis" in texte and self._entend_vigie(texte):
+                    self.changer_mode("question")
+                    self._sur_reveil()
+                elif mode == "parole" and self._entend_vigie(texte):
+                    self.changer_mode("question")
+                    self._sur_interruption()
+            elif mode == "question":
+                self._morceaux.append(bloc)
+                duree = len(bloc) / TAUX
+                self._duree += duree
+                # Tu parles si c'est nettement plus fort que le bruit de la pièce
+                # ET pas trop loin du volume de ta voix depuis le début de la question.
+                parle = volume > max(0.04, self._bruit * 3, self._pic * 0.3)
+                self._pic = max(self._pic * 0.99, volume)
+                if parle:
+                    self._a_parle, self._silence = True, 0.0
+                else:
+                    self._silence += duree
+                fin = (self._finir or (self._a_parle and self._silence >= self.FIN_SILENCE)
+                       or self._duree >= self.DUREE_MAX or (not self._a_parle and self._duree >= self.ATTENTE_MAX))
+                if fin:
+                    morceaux = self._morceaux if (self._a_parle or self._finir) else []
+                    self.mode = "attente"
+                    self._sur_question(morceaux)
+
+
 def ecouter(groq_key):
     """Version terminal : Entrée pour arrêter."""
     rec = Enregistreur()
@@ -107,6 +205,26 @@ def parler(texte):
     while pygame.mixer.music.get_busy():   # on attend la fin de la phrase avant de rendre la main
         pygame.time.wait(100)
     pygame.mixer.music.unload()            # libère le fichier pour la prochaine réponse
+
+
+_fichier_bip = None
+
+
+def bip():
+    """Petit son de réveil : tu sais que Vigie t'écoute sans regarder l'écran."""
+    global _fichier_bip
+    if not _fichier_bip:
+        _fichier_bip = os.path.join(tempfile.gettempdir(), "vigie_bip.wav")
+        t = np.linspace(0, 0.12, int(22050 * 0.12), False)
+        onde = (np.sin(2 * np.pi * 880 * t) * np.hanning(len(t)) * 12000).astype(np.int16)
+        with wave.open(_fichier_bip, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(onde.tobytes())
+    if not pygame.mixer.get_init():
+        pygame.mixer.init()
+    pygame.mixer.Sound(_fichier_bip).play()
 
 
 def arreter_parole():
