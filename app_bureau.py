@@ -1,10 +1,13 @@
 """Vigie, l'application de bureau.
 
 Lancer :  python app_bureau.py   (ou double-clic sur Vigie.bat)
-Ctrl + Espace, depuis n'importe quelle application : parler à Vigie (rappuie pour terminer).
+Pour lui parler :
+  - dis « Dis Vigie », puis ta question (elle comprend seule quand tu as fini) ;
+  - ou Ctrl + Espace depuis n'importe quelle application ;
+  - pour lui couper la parole pendant qu'elle répond : dis « Vigie ».
 
-Le cerveau ne change pas : on réutilise agent() de vigie.py. Ce fichier ne fait que relier
-la fenêtre (interface/index.html) aux oreilles, au cerveau et à la voix.
+Le cerveau ne change pas : on réutilise agent() de vigie.py. Ce fichier relie
+la fenêtre (interface/index.html) à l'oreille, au cerveau et à la voix.
 """
 import json
 import os
@@ -19,6 +22,7 @@ from vigie import DOSSIER, FICHIER_MEMOIRE, GROQ_KEY, agent, charger_memoire
 
 RACCOURCI = "ctrl+space"
 LARGEUR, HAUTEUR = 400, 720
+MODELE_REVEIL = os.path.join(DOSSIER, "modeles", "vosk-model-small-fr-0.22")
 
 # Comment présenter chaque main dans une pastille de l'interface
 PASTILLES = {
@@ -33,10 +37,25 @@ class Pont:
     """Tout ce que l'interface peut demander à Python (window.pywebview.api.*)."""
 
     def __init__(self):
-        self._historique = []     # la mémoire courte de la conversation
+        self._historique = []      # la mémoire courte de la conversation
         self._voix_active = True
-        self._enregistreur = None
+        self._micro_actif = True
         self._occupe = False
+        self._interrompu = False
+        self._oreille = None
+
+    # ----- Démarrage -----
+    def _demarrer(self, *_):
+        """Appelé quand la fenêtre est prête : on ouvre l'oreille."""
+        try:
+            self._oreille = voix.Oreille(MODELE_REVEIL, self._reveil, self._question, self._interruption)
+        except Exception as e:
+            return self._js(f"vigie.erreur({json.dumps('Micro indisponible : ' + str(e))})")
+        self._veille()
+        if not self._oreille.reveil_disponible:
+            self._js('vigie.repondre("« Dis Vigie » n’est pas encore installé : lance installer_modele.py. '
+                     'En attendant, utilise Ctrl + Espace.")')
+        threading.Thread(target=self._suivre_niveau, daemon=True).start()
 
     # ----- Python -> interface -----
     def _js(self, code):
@@ -45,44 +64,80 @@ class Pont:
         except Exception:
             pass   # fenêtre en cours de fermeture : rien de grave
 
-    def _etat(self, nom):
-        self._js(f"vigie.etat({json.dumps(nom)})")
+    def _etat(self, nom, libelle=None):
+        self._js(f"vigie.etat({json.dumps(nom)}, {json.dumps(libelle)})")
+
+    def _mode(self, mode):
+        if self._oreille:
+            self._oreille.changer_mode(mode)
+
+    def _veille(self):
+        """Retour au repos : à l'écoute du mot d'activation, ou micro coupé."""
+        if not self._micro_actif:
+            self._mode("coupe")
+            return self._etat("coupe")
+        self._mode("veille")
+        ecoute_nom = self._oreille and self._oreille.reveil_disponible
+        self._etat("veille", "À l’écoute de « Dis Vigie »" if ecoute_nom else "En veille")
 
     def _pastille(self, nom, args):
         titre, detail = PASTILLES.get(nom, lambda a: (nom, ""))(args)
         self._js(f"vigie.outil({json.dumps(titre)}, {json.dumps(str(detail))})")
 
-    # ----- Interface -> Python -----
-    def parler(self):
-        """Un appui : Vigie écoute. Deuxième appui : elle arrête d'écouter et répond."""
-        if self._enregistreur:
-            rec, self._enregistreur = self._enregistreur, None
-            threading.Thread(target=self._traiter_voix, args=(rec,), daemon=True).start()
-        elif not self._occupe:
-            voix.arreter_parole()                      # on peut couper Vigie pour lui reparler
-            self._enregistreur = voix.Enregistreur()
-            self._enregistreur.demarrer()
-            self._js("vigie.effacer()")
-            self._etat("ecoute")
-            threading.Thread(target=self._suivre_niveau, daemon=True).start()
-
     def _suivre_niveau(self):
-        """Envoie le volume du micro à l'interface pour animer le radar."""
-        while self._enregistreur:
-            self._js(f"vigie.niveau({self._enregistreur.niveau:.2f})")
+        """Envoie le volume du micro à l'interface pour animer le radar pendant que tu parles."""
+        while True:
+            if self._oreille and self._oreille.mode == "question":
+                self._js(f"vigie.niveau({self._oreille.niveau:.2f})")
             time.sleep(0.08)
 
-    def _traiter_voix(self, rec):
+    # ----- Ce que l'oreille signale -----
+    def _reveil(self):
+        voix.bip()
+        self._js("vigie.effacer()")
+        self._etat("ecoute")
+
+    def _interruption(self):
+        """Tu as dit « Vigie » pendant qu'elle parlait : elle se tait et t'écoute."""
+        self._interrompu = True
+        voix.arreter_parole()
+        voix.bip()
+        self._js("vigie.effacer()")
+        self._etat("ecoute")
+
+    def _question(self, morceaux):
+        threading.Thread(target=self._traiter_question, args=(morceaux,), daemon=True).start()
+
+    def _traiter_question(self, morceaux):
+        if not morceaux:
+            self._js('vigie.repondre("Je n’ai rien entendu.")')
+            return self._veille()
         self._etat("reflexion")
         try:
-            texte = rec.arreter_et_transcrire(GROQ_KEY)
+            texte = voix.transcrire(morceaux, GROQ_KEY)
         except Exception as e:
-            return self._js(f"vigie.erreur({json.dumps('Je n’ai pas pu t’entendre : ' + str(e))})")
+            self._js(f"vigie.erreur({json.dumps('Je n’ai pas pu t’entendre : ' + str(e))})")
+            return self._veille()
         if not texte:
             self._js('vigie.repondre("Je n’ai rien entendu.")')
-            return self._etat("veille")
+            return self._veille()
         self._js(f"vigie.entendu({json.dumps(texte)})")
         self._repondre(texte)
+
+    # ----- Interface -> Python -----
+    def parler(self):
+        """Bouton « Parler » ou Ctrl + Espace : selon le moment, commencer, finir ou interrompre."""
+        if not self._oreille:
+            return
+        mode = self._oreille.mode
+        if mode == "question":
+            self._oreille.terminer_question()
+        elif mode == "parole":
+            self._oreille.changer_mode("question")
+            self._interruption()
+        elif not self._occupe:
+            self._oreille.changer_mode("question")
+            self._reveil()
 
     def ecrire(self, texte):
         self._js("vigie.effacer()")
@@ -93,19 +148,29 @@ class Pont:
         self.ecrire("Fais-moi mon briefing.")
 
     def _repondre(self, question):
-        if self._occupe:
-            return
+        for _ in range(60):            # si une réponse interrompue se termine encore, on l'attend un instant
+            if not self._occupe:
+                break
+            time.sleep(0.05)
         self._occupe = True
+        self._mode("attente")
         self._etat("reflexion")
         try:
             reponse, self._historique = agent(question, self._historique, evenement=self._pastille)
             self._js(f"vigie.repondre({json.dumps(reponse)})")
             if self._voix_active:
+                self._interrompu = False
+                self._mode("parole" if self._micro_actif else "coupe")
                 self._etat("parole")
                 voix.parler(reponse)
-            self._etat("veille")
+                if self._interrompu:
+                    # On le dit au cerveau : tu n'as pas entendu la fin de sa réponse
+                    self._historique[-1]["content"] += "\n[Réponse interrompue par l'utilisateur avant la fin.]"
+                    return
+            self._veille()
         except Exception as e:
             self._js(f"vigie.erreur({json.dumps('Problème : ' + str(e))})")
+            self._veille()
         finally:
             self._occupe = False
 
@@ -124,6 +189,12 @@ class Pont:
         self._voix_active = bool(active)
         if not active:
             voix.arreter_parole()
+
+    def regler_micro(self, actif):
+        """Couper le micro : plus rien n'est écouté, même pas « Dis Vigie »."""
+        self._micro_actif = bool(actif)
+        if not self._occupe:
+            self._veille()
 
     def reduire(self):
         fenetre.minimize()
@@ -147,5 +218,6 @@ if __name__ == "__main__":
         x=ecran.width - LARGEUR - 24, y=ecran.height - HAUTEUR - 64,   # en bas à droite
         frameless=True, easy_drag=False, transparent=True, on_top=True,
     )
+    fenetre.events.loaded += pont._demarrer
     keyboard.add_hotkey(RACCOURCI, raccourci_global)
     webview.start()
