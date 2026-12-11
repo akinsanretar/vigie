@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vigie interface</title>
-<meta name="claude:search" content="Prototype interactif de l'interface d'un assistant vocal de bureau appelé Vigie. Un radar animé au centre change d'état : veille, écoute, réflexion, parole, avec la transcription, les outils utilisés et un panneau de mémoire effaçable. Style nuit marine, verre sombre et vert d'eau, façon HUD d'assistant personnel.">
+<meta name="claude:search" content="Prototype interactif de l'interface d'un assistant vocal de bureau appelé Vigie. Un radar animé au centre change d'état : veille, écoute, réflexion, parole, avec la transcription, les outils utilisés, un bouton micro et un panneau de mémoire effaçable. On le réveille en disant « Dis Vigie ». Style nuit marine, verre sombre et vert d'eau, façon HUD d'assistant personnel.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -12,7 +12,8 @@
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0}
 body{background:radial-gradient(120% 90% at 70% 110%,#0b3a40 0%,var(--nuit) 60%);color:var(--ecume);font:15px/1.5 Inter,"Segoe UI",system-ui,sans-serif;display:grid;place-items:center;overflow:hidden}
-body.app{background:transparent}
+html.app,body.app{background:transparent}
+body.app .hud{width:100vw;height:100vh}
 button{font:inherit;color:inherit;cursor:pointer}
 button:focus-visible,input:focus-visible{outline:2px solid var(--mer);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -34,6 +35,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--mer);outline-of
   <header class="haut pywebview-drag-region">
     <div class="marque"><span class="point" id="point"></span>Vigie</div>
     <button class="ico" id="b-memoire" title="Ce que Vigie sait de toi" aria-label="Mémoire"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+    <button class="ico" id="b-micro" title="Micro actif" aria-label="Micro" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="off" d="M4 4l16 16"/></svg></button>
     <button class="ico" id="b-voix" title="Voix activée" aria-label="Voix" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path class="on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="off" d="M17 9l5 6M22 9l-5 6"/></svg></button>
     <button class="ico" id="b-reduire" title="Réduire" aria-label="Réduire"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
   </header>
@@ -48,7 +50,7 @@ kbd{font:inherit;border:1px solid var(--trait);border-radius:6px;padding:0 6px;c
   <section class="scene">
     <canvas id="radar" width="520" height="520" aria-label="Radar de Vigie : état de l'assistant"></canvas>
     <p class="etat" id="etat">En veille</p>
-    <p class="raccourci"><kbd>Ctrl</kbd> + <kbd>Espace</kbd> pour parler</p>
+    <p class="raccourci">« Dis Vigie » ou <kbd>Ctrl</kbd> + <kbd>Espace</kbd></p>
   </section>
 
 <style>
@@ -62,6 +64,10 @@ kbd{font:inherit;border:1px solid var(--trait);border-radius:6px;padding:0 6px;c
 .puce.fait i{background:var(--mer)}
 @keyframes entre{from{opacity:0;transform:translateY(4px)}}
 .demo{font-size:13px;color:#5f8a84;margin:auto 0 0}
+.fil::-webkit-scrollbar{width:6px}
+.fil::-webkit-scrollbar-track{background:transparent}
+.fil::-webkit-scrollbar-thumb{background:rgba(127,227,212,.22);border-radius:3px}
+.fil::-webkit-scrollbar-thumb:hover{background:rgba(127,227,212,.4)}
 </style>
   <section class="fil" aria-live="polite">
     <p class="toi" id="toi"></p>
@@ -122,9 +128,10 @@ const ETATS = {
   ecoute:   {txt: "Je t'écoute…", c: "#ff6b4a"},
   reflexion:{txt: "Je réfléchis…", c: "#8ab8ff"},
   parole:   {txt: "Vigie parle", c: "#e9fffb"},
-  erreur:   {txt: "Un souci est survenu", c: "#ff6b4a"}
+  erreur:   {txt: "Un souci est survenu", c: "#ff6b4a"},
+  coupe:    {txt: "Micro coupé", c: "#5f7f7a"}
 };
-let etat = "veille", niveau = 0, cible = 0, voix = true, ecriture = null;
+let etat = "veille", niveau = 0, cible = 0, voix = true, micro = true, ecriture = null;
 
 /* ---------- Le radar ---------- */
 const cv = $("radar"), cx = cv.getContext("2d");
@@ -184,7 +191,7 @@ requestAnimationFrame(dessiner);
 
 /* ---------- Ce que Python appelle : window.vigie.* ---------- */
 const V = window.vigie = {
-  etat(nom){ etat = ETATS[nom] ? nom : "veille"; $("etat").textContent = ETATS[etat].txt;
+  etat(nom, libelle){ etat = ETATS[nom] ? nom : "veille"; $("etat").textContent = libelle || ETATS[etat].txt;
     $("point").style.background = ETATS[etat].c; $("point").style.boxShadow = `0 0 12px ${ETATS[etat].c}`;
     $("b-parler").classList.toggle("actif", etat==="ecoute");
     $("b-parler").querySelector("span").textContent = etat==="ecoute" ? "Terminer" : "Parler";
@@ -232,12 +239,13 @@ $("f-ecrire").onsubmit = e => { e.preventDefault(); const t = $("saisie").value.
 $("b-memoire").onclick = async () => { V.souvenirs(api() ? await api().souvenirs() : memoireDemo); $("tiroir").classList.add("ouvert"); };
 $("b-fermer-tiroir").onclick = () => $("tiroir").classList.remove("ouvert");
 $("b-voix").onclick = () => { voix = !voix; $("b-voix").setAttribute("aria-pressed", voix); $("b-voix").title = voix ? "Voix activée" : "Voix coupée"; if (api()) api().regler_voix(voix); };
+$("b-micro").onclick = () => { micro = !micro; $("b-micro").setAttribute("aria-pressed", micro); $("b-micro").title = micro ? "Micro actif" : "Micro coupé"; if (api()) api().regler_micro(micro); else V.etat(micro ? "veille" : "coupe"); };
 $("b-reduire").onclick = () => { if (api()) api().reduire(); };
 /* Dans l'application, Ctrl + Espace est géré par Python (raccourci global) : on ne le double pas ici. */
 addEventListener("keydown", e => { if (e.ctrlKey && e.code === "Space"){ e.preventDefault(); if (!api()) parler(); } if (e.key === "Escape") $("tiroir").classList.remove("ouvert"); });
 
 /* Branché sur Python ? Sinon, on joue la démo du briefing. */
-addEventListener("pywebviewready", () => { document.body.classList.add("app"); $("demo").remove(); });
+addEventListener("pywebviewready", () => { document.documentElement.classList.add("app"); document.body.classList.add("app"); $("demo").remove(); });
 setTimeout(() => { if (!window.pywebview) demo(...BRIEFING); }, 1200);
 }
 </script>
