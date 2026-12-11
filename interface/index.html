@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vigie interface</title>
+<meta name="claude:search" content="Prototype interactif de l'interface d'un assistant vocal de bureau appelé Vigie. Un radar animé au centre change d'état : veille, écoute, réflexion, parole, avec la transcription, les outils utilisés et un panneau de mémoire effaçable. Style nuit marine, verre sombre et vert d'eau, façon HUD d'assistant personnel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--nuit:#041317;--verre:rgba(6,30,35,.88);--trait:rgba(127,227,212,.16);--mer:#7fe3d4;--ecume:#e9fffb;--doux:#9fc3bd;--corail:#ff6b4a;--ciel:#8ab8ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(120% 90% at 70% 110%,#0b3a40 0%,var(--nuit) 60%);color:var(--ecume);font:15px/1.5 Inter,"Segoe UI",system-ui,sans-serif;display:grid;place-items:center;overflow:hidden}
+body.app{background:transparent}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--mer);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.hud{position:relative;width:min(380px,calc(100vw - 32px));height:min(700px,calc(100% - 24px));display:flex;flex-direction:column;background:var(--verre);border:1px solid var(--trait);border-radius:28px;box-shadow:0 30px 80px rgba(0,0,0,.45);backdrop-filter:blur(18px);overflow:hidden}
+.haut{display:flex;align-items:center;gap:10px;padding:14px 14px 0 20px;-webkit-app-region:drag}
+.marque{font:600 18px/1 Sora,"Segoe UI",sans-serif;letter-spacing:.02em;flex:1;display:flex;align-items:center;gap:10px}
+.point{width:8px;height:8px;border-radius:50%;background:var(--mer);box-shadow:0 0 12px var(--mer);transition:background .3s,box-shadow .3s}
+.ico{width:36px;height:36px;border:0;border-radius:12px;background:transparent;display:grid;place-items:center;color:var(--doux);-webkit-app-region:no-drag}
+.ico:hover{background:rgba(127,227,212,.08);color:var(--ecume)}
+.ico svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ico[aria-pressed=false] .on,.ico[aria-pressed=true] .off{display:none}
+</style>
+<main class="hud" id="hud">
+  <header class="haut pywebview-drag-region">
+    <div class="marque"><span class="point" id="point"></span>Vigie</div>
+    <button class="ico" id="b-memoire" title="Ce que Vigie sait de toi" aria-label="Mémoire"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+    <button class="ico" id="b-voix" title="Voix activée" aria-label="Voix" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path class="on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="off" d="M17 9l5 6M22 9l-5 6"/></svg></button>
+    <button class="ico" id="b-reduire" title="Réduire" aria-label="Réduire"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+  </header>
+
+<style>
+.scene{position:relative;display:grid;place-items:center;padding:4px 0 0}
+#radar{width:min(260px,62vw);aspect-ratio:1;display:block;cursor:pointer}
+.etat{font:500 14px/1.3 Sora,"Segoe UI",sans-serif;color:var(--doux);text-align:center;margin:2px 20px 0;min-height:1.3em}
+.raccourci{font-size:13px;color:#6f9993;text-align:center;margin:2px 0 0}
+kbd{font:inherit;border:1px solid var(--trait);border-radius:6px;padding:0 6px;color:var(--doux)}
+</style>
+  <section class="scene">
+    <canvas id="radar" width="520" height="520" aria-label="Radar de Vigie : état de l'assistant"></canvas>
+    <p class="etat" id="etat">En veille</p>
+    <p class="raccourci"><kbd>Ctrl</kbd> + <kbd>Espace</kbd> pour parler</p>
+  </section>
+
+<style>
+.fil{flex:1;padding:14px 20px 4px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;min-height:120px}
+.toi{color:#8fb3ad;font-size:14px;margin:0;min-height:1.4em}
+.toi b{font-weight:500;color:var(--doux)}
+.rep{margin:0;font-size:16px;line-height:1.55;white-space:pre-line;min-height:3em}
+.outils{display:flex;flex-wrap:wrap;gap:6px;min-height:28px}
+.puce{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border-radius:999px;background:rgba(138,184,255,.1);border:1px solid rgba(138,184,255,.22);color:#c9dcff;animation:entre .35s ease both}
+.puce i{width:6px;height:6px;border-radius:50%;background:var(--ciel)}
+.puce.fait i{background:var(--mer)}
+@keyframes entre{from{opacity:0;transform:translateY(4px)}}
+.demo{font-size:13px;color:#5f8a84;margin:auto 0 0}
+</style>
+  <section class="fil" aria-live="polite">
+    <p class="toi" id="toi"></p>
+    <div class="outils" id="outils"></div>
+    <p class="rep" id="rep"></p>
+    <p class="demo" id="demo">Démo : comportements simulés, données d'exemple.</p>
+  </section>
+
+<style>
+.bas{padding:10px 14px 16px;display:grid;gap:10px}
+.actions{display:grid;grid-template-columns:1.3fr 1fr;gap:8px}
+.btn{min-height:46px;border-radius:16px;border:1px solid var(--trait);background:rgba(127,227,212,.06);display:flex;align-items:center;justify-content:center;gap:8px;font-weight:500}
+.btn:hover{background:rgba(127,227,212,.12)}
+.btn.prim{background:var(--mer);color:#04221f;border-color:transparent}
+.btn.prim:hover{background:#9af0e2}
+.btn.prim.actif{background:var(--corail);color:#2a0b04}
+.btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ecrire{display:flex;gap:8px}
+.ecrire input{flex:1;height:46px;border-radius:16px;border:1px solid var(--trait);background:rgba(0,0,0,.25);color:var(--ecume);padding:0 14px;font:16px Inter,"Segoe UI",sans-serif}
+.ecrire input::placeholder{color:#5f8a84}
+.ecrire button{width:46px;height:46px;border-radius:16px;border:1px solid var(--trait);background:rgba(127,227,212,.06);display:grid;place-items:center}
+</style>
+  <footer class="bas">
+    <div class="actions">
+      <button class="btn prim" id="b-parler"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Parler</span></button>
+      <button class="btn" id="b-briefing"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>Mon briefing</button>
+    </div>
+    <form class="ecrire" id="f-ecrire">
+      <input id="saisie" autocomplete="off" placeholder="Écrire à Vigie…">
+      <button aria-label="Envoyer"><svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    </form>
+  </footer>
+
+<style>
+.tiroir{position:absolute;inset:0;background:rgba(4,19,23,.97);padding:18px 18px 16px;display:flex;flex-direction:column;gap:12px;transform:translateY(102%);transition:transform .35s cubic-bezier(.2,.8,.2,1)}
+.tiroir.ouvert{transform:none}
+.tiroir h2{font:600 20px/1.1 Sora,"Segoe UI",sans-serif;margin:0;display:flex;align-items:center;justify-content:space-between}
+.tiroir p{margin:0;color:var(--doux);font-size:14px}
+.souvenirs{list-style:none;margin:0;padding:0;display:grid;gap:8px;overflow-y:auto}
+.souvenirs li{display:flex;align-items:center;gap:10px;padding:10px 6px 10px 14px;border:1px solid var(--trait);border-radius:14px;background:rgba(127,227,212,.04)}
+.souvenirs span{flex:1}
+.souvenirs .ico{width:36px;height:36px}
+.vide{color:#5f8a84}
+</style>
+  <aside class="tiroir" id="tiroir" aria-label="Mémoire de Vigie">
+    <h2>Ce que Vigie sait de toi <button class="ico" id="b-fermer-tiroir" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></h2>
+    <p>Tout ce qui est ici reste sur ton ordinateur. Efface ce que tu veux, à tout moment.</p>
+    <ul class="souvenirs" id="souvenirs"></ul>
+  </aside>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const api = () => window.pywebview && window.pywebview.api;
+const ETATS = {
+  veille:   {txt: "En veille", c: "#7fe3d4"},
+  ecoute:   {txt: "Je t'écoute…", c: "#ff6b4a"},
+  reflexion:{txt: "Je réfléchis…", c: "#8ab8ff"},
+  parole:   {txt: "Vigie parle", c: "#e9fffb"},
+  erreur:   {txt: "Un souci est survenu", c: "#ff6b4a"}
+};
+let etat = "veille", niveau = 0, cible = 0, voix = true, ecriture = null;
+
+/* ---------- Le radar ---------- */
+const cv = $("radar"), cx = cv.getContext("2d");
+const reduit = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let ondes = [], dernOnde = 0;
+function hexa(h, a){const n=parseInt(h.slice(1),16);return `rgba(${n>>16},${n>>8&255},${n&255},${a})`}
+function dessiner(t){
+  const s = t/1000, W = cv.width, c = W/2, R = W/2*0.9, col = ETATS[etat].c;
+  niveau += (cible - niveau) * 0.18;
+  if (etat === "parole") cible = 0.35 + 0.65*Math.abs(Math.sin(s*7.3)*Math.sin(s*3.1));
+  cx.clearRect(0,0,W,W);
+  /* graduations de la vigie */
+  const rot = etat === "reflexion" ? s*0.4 : 0;
+  for (let i=0;i<120;i++){
+    const a = i/120*Math.PI*2 + rot, long = i%10===0 ? 16 : 7;
+    cx.strokeStyle = hexa("#7fe3d4", i%10===0 ? .5 : .2); cx.lineWidth = 2;
+    cx.beginPath(); cx.moveTo(c+Math.cos(a)*R, c+Math.sin(a)*R); cx.lineTo(c+Math.cos(a)*(R-long), c+Math.sin(a)*(R-long)); cx.stroke();
+  }
+  /* cercles */
+  [0.62,0.78].forEach((k,i)=>{cx.strokeStyle=hexa("#7fe3d4",.12+i*.04);cx.lineWidth=1.5;cx.beginPath();cx.arc(c,c,R*k,0,Math.PI*2);cx.stroke()});
+  /* balayage radar */
+  if (etat === "veille" || etat === "ecoute"){
+    const a = s*(etat==="veille"?0.9:2.4);
+    if (cx.createConicGradient){
+      const g = cx.createConicGradient(a, c, c);
+      g.addColorStop(0, hexa(col,0)); g.addColorStop(0.8, hexa(col,0)); g.addColorStop(1, hexa(col,etat==="veille"?.28:.4));
+      cx.fillStyle = g; cx.beginPath(); cx.arc(c,c,R*0.86,0,Math.PI*2); cx.fill();
+    }
+  }
+  /* écoute : le son autour du noyau */
+  if (etat === "ecoute"){
+    for (let i=0;i<72;i++){
+      const a = i/72*Math.PI*2, bruit = 0.5+0.5*Math.sin(i*1.7+s*9)*Math.cos(i*0.6-s*5);
+      const l = R*0.06 + R*0.32*niveau*bruit;
+      cx.strokeStyle = hexa(col,.85); cx.lineWidth = 4; cx.lineCap="round";
+      cx.beginPath(); cx.moveTo(c+Math.cos(a)*R*0.36, c+Math.sin(a)*R*0.36); cx.lineTo(c+Math.cos(a)*(R*0.36+l), c+Math.sin(a)*(R*0.36+l)); cx.stroke();
+    }
+  }
+  /* réflexion : deux arcs qui tournent en sens contraire */
+  if (etat === "reflexion"){
+    cx.lineCap = "round";
+    [[R*0.5,s*2.2,5],[R*0.64,-s*1.5,3]].forEach(([r,a,w])=>{cx.strokeStyle=hexa(col,.9);cx.lineWidth=w;cx.beginPath();cx.arc(c,c,r,a,a+1.3);cx.stroke();cx.beginPath();cx.arc(c,c,r,a+Math.PI,a+Math.PI+0.6);cx.stroke()});
+  }
+  /* parole : ondes qui partent du noyau */
+  if (etat === "parole" && s - dernOnde > 0.55){ ondes.push(s); dernOnde = s; }
+  ondes = ondes.filter(o => s-o < 1.8);
+  ondes.forEach(o=>{const p=(s-o)/1.8;cx.strokeStyle=hexa(col,.5*(1-p));cx.lineWidth=2;cx.beginPath();cx.arc(c,c,R*(0.3+p*0.6),0,Math.PI*2);cx.stroke()});
+  /* le noyau */
+  const souffle = etat==="veille" ? 0.04*Math.sin(s*1.6) : etat==="reflexion" ? 0.06*Math.sin(s*6) : etat==="parole" ? 0.18*niveau : 0.08*niveau;
+  const r0 = R*0.27*(1+souffle), dx = etat==="erreur" ? Math.sin(s*60)*4 : 0;
+  const g = cx.createRadialGradient(c+dx,c,0,c+dx,c,r0);
+  g.addColorStop(0, hexa("#ffffff",.95)); g.addColorStop(0.35, hexa(col,.9)); g.addColorStop(1, hexa(col,0));
+  cx.fillStyle = g; cx.beginPath(); cx.arc(c+dx,c,r0,0,Math.PI*2); cx.fill();
+  if (!reduit) requestAnimationFrame(dessiner);
+}
+requestAnimationFrame(dessiner);
+
+/* ---------- Ce que Python appelle : window.vigie.* ---------- */
+const V = window.vigie = {
+  etat(nom){ etat = ETATS[nom] ? nom : "veille"; $("etat").textContent = ETATS[etat].txt;
+    $("point").style.background = ETATS[etat].c; $("point").style.boxShadow = `0 0 12px ${ETATS[etat].c}`;
+    $("b-parler").classList.toggle("actif", etat==="ecoute");
+    $("b-parler").querySelector("span").textContent = etat==="ecoute" ? "Terminer" : "Parler";
+    if (etat !== "ecoute" && etat !== "parole") cible = 0;
+    if (reduit) requestAnimationFrame(dessiner); },
+  niveau(x){ cible = Math.max(0, Math.min(1, x)); },
+  entendu(texte){ const p = $("toi"); p.textContent = ""; const b = document.createElement("b"); b.textContent = "Toi · "; p.append(b, texte); },
+  outil(nom, detail){ const d = document.createElement("span"); d.className = "puce"; const i = document.createElement("i"); d.append(i, `${nom} · ${detail}`); $("outils").append(d); setTimeout(()=>d.classList.add("fait"), 700); },
+  repondre(texte){ clearInterval(ecriture); const p = $("rep"); p.textContent = ""; let i = 0;
+    ecriture = setInterval(()=>{ p.textContent = texte.slice(0, i += 2); if (i >= texte.length) clearInterval(ecriture); }, 18); },
+  effacer(){ $("toi").textContent = ""; $("rep").textContent = ""; $("outils").textContent = ""; },
+  erreur(msg){ V.etat("erreur"); V.repondre(msg); setTimeout(()=>V.etat("veille"), 2500); },
+  souvenirs(liste){ const ul = $("souvenirs"); ul.textContent = "";
+    if (!liste.length){ const li = document.createElement("li"); li.className = "vide"; li.textContent = "Vigie ne sait encore rien de toi."; ul.append(li); return; }
+    liste.forEach((f, i)=>{ const li = document.createElement("li"); const sp = document.createElement("span"); sp.textContent = f;
+      const b = document.createElement("button"); b.className = "ico"; b.setAttribute("aria-label", "Oublier : " + f);
+      b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      b.onclick = () => oublier(i); li.append(sp, b); ul.append(li); }); }
+};
+
+/* ---------- Démo (quand l'interface n'est pas branchée sur Python) ---------- */
+const pause = ms => new Promise(r => setTimeout(r, ms));
+let memoireDemo = ["Suit les actions Apple (ne les détient pas)", "Ne détient pas d'actions Nvidia", "Météo : Clamart"];
+let enDemo = false;
+async function demo(question, outils, reponse){
+  if (enDemo) return; enDemo = true; V.effacer();
+  V.etat("ecoute"); for (let i=1;i<=question.length;i++){ V.niveau(0.4+Math.random()*0.6); V.entendu(question.slice(0,i)); await pause(45); }
+  V.niveau(0); V.etat("reflexion");
+  for (const [n,d] of outils){ await pause(550); V.outil(n,d); }
+  await pause(700); V.etat("parole"); V.repondre(reponse);
+  await pause(Math.min(9000, reponse.length*38)); V.etat("veille"); enDemo = false;
+}
+const BRIEFING = ["Fais-moi mon briefing", [["Météo","Clamart"],["Bourse","AAPL"],["Veille","3 articles"]],
+  "Bonjour ! À Clamart, 6 °C ce matin, pluie faible dans la journée (risque 93 %).\nApple, que tu suis, est à 339,99 $, en baisse de 0,42 %.\nCôté veille : CX Today souligne que la confiance sera décisive pour le commerce agentique."];
+const QUESTION = ["Comment va Nvidia aujourd'hui ?", [["Bourse","NVDA"]], "Nvidia est à 128,39 $, en hausse de 2,25 % sur la journée. Tu ne détiens pas ce titre."];
+
+/* ---------- Les boutons ---------- */
+async function parler(){ if (api()) return api().parler(); demo(...QUESTION); }
+async function briefing(){ if (api()) return api().briefing(); demo(...BRIEFING); }
+async function oublier(i){ if (api()) { V.souvenirs(await api().oublier(i)); return; } memoireDemo.splice(i,1); V.souvenirs(memoireDemo); }
+$("b-parler").onclick = parler; cv.onclick = parler;
+$("b-briefing").onclick = briefing;
+$("f-ecrire").onsubmit = e => { e.preventDefault(); const t = $("saisie").value.trim(); if (!t) return; $("saisie").value = "";
+  if (api()) return api().ecrire(t); demo(t, [["Bourse","AAPL"]], "Démo : dans l'application, ta question part au cerveau de Vigie."); };
+$("b-memoire").onclick = async () => { V.souvenirs(api() ? await api().souvenirs() : memoireDemo); $("tiroir").classList.add("ouvert"); };
+$("b-fermer-tiroir").onclick = () => $("tiroir").classList.remove("ouvert");
+$("b-voix").onclick = () => { voix = !voix; $("b-voix").setAttribute("aria-pressed", voix); $("b-voix").title = voix ? "Voix activée" : "Voix coupée"; if (api()) api().regler_voix(voix); };
+$("b-reduire").onclick = () => { if (api()) api().reduire(); };
+/* Dans l'application, Ctrl + Espace est géré par Python (raccourci global) : on ne le double pas ici. */
+addEventListener("keydown", e => { if (e.ctrlKey && e.code === "Space"){ e.preventDefault(); if (!api()) parler(); } if (e.key === "Escape") $("tiroir").classList.remove("ouvert"); });
+
+/* Branché sur Python ? Sinon, on joue la démo du briefing. */
+addEventListener("pywebviewready", () => { document.body.classList.add("app"); $("demo").remove(); });
+setTimeout(() => { if (!window.pywebview) demo(...BRIEFING); }, 1200);
+}
+</script>
+</body>
+</html>
