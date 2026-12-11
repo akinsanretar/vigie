@@ -1,7 +1,9 @@
 """Les oreilles et la voix de Vigie.
 
-- ecouter() : enregistre le micro, puis Whisper (sur Groq) transforme la voix en texte.
-- parler()  : edge-tts transforme le texte en voix française, puis pygame la joue.
+- Enregistreur : démarre et arrête le micro à la demande (bouton, raccourci ou touche Entrée),
+  et mesure le niveau sonore pour animer l'interface.
+- transcrire()  : Whisper (sur Groq) transforme la voix en texte.
+- parler()      : edge-tts transforme le texte en voix française, puis pygame la joue.
 """
 import asyncio
 import io
@@ -32,22 +34,35 @@ VOCABULAIRE = ("Conversation avec Vigie, mon assistant personnel. Bourse : ETF, 
 
 
 # ---------- LES OREILLES ----------
-def ecouter(groq_key):
-    """Enregistre jusqu'à ce que l'utilisateur appuie sur Entrée, puis renvoie le texte entendu."""
-    morceaux = []
+class Enregistreur:
+    """Un micro qu'on démarre et qu'on arrête quand on veut."""
 
-    def recevoir(indata, frames, temps, statut):
-        morceaux.append(indata.copy())   # le micro livre le son par petits morceaux
+    def __init__(self):
+        self.morceaux = []
+        self.niveau = 0.0      # volume actuel entre 0 et 1, lu par l'interface pour animer le radar
+        self.flux = None
 
-    with sd.InputStream(samplerate=TAUX, channels=1, dtype="int16", callback=recevoir):
-        input("🎙️  Je t'écoute... (Entrée pour arrêter)")
+    def _recevoir(self, indata, frames, temps, statut):
+        self.morceaux.append(indata.copy())   # le micro livre le son par petits morceaux
+        volume = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)))
+        self.niveau = min(1.0, volume / 3000)
 
+    def demarrer(self):
+        self.flux = sd.InputStream(samplerate=TAUX, channels=1, dtype="int16", callback=self._recevoir)
+        self.flux.start()
+
+    def arreter_et_transcrire(self, groq_key):
+        self.flux.stop()
+        self.flux.close()
+        return transcrire(self.morceaux, groq_key)
+
+
+def transcrire(morceaux, groq_key):
     if not morceaux:
         return ""
     audio = np.concatenate(morceaux)
     if len(audio) < TAUX * DUREE_MINIMALE:
         return ""
-
     # On range le son dans un fichier WAV, en mémoire (rien n'est écrit sur le disque)
     tampon = io.BytesIO()
     with wave.open(tampon, "wb") as w:
@@ -56,7 +71,6 @@ def ecouter(groq_key):
         w.setframerate(TAUX)
         w.writeframes(audio.tobytes())
     tampon.seek(0)
-
     r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions",
                       headers={"Authorization": f"Bearer {groq_key}"},
                       files={"file": ("question.wav", tampon, "audio/wav")},
@@ -65,6 +79,14 @@ def ecouter(groq_key):
     if r.status_code != 200:
         raise Exception(f"Erreur de transcription {r.status_code} : {r.text}")
     return r.json()["text"].strip()
+
+
+def ecouter(groq_key):
+    """Version terminal : Entrée pour arrêter."""
+    rec = Enregistreur()
+    rec.demarrer()
+    input("🎙️  Je t'écoute... (Entrée pour arrêter)")
+    return rec.arreter_et_transcrire(groq_key)
 
 
 # ---------- LA VOIX ----------
@@ -85,3 +107,9 @@ def parler(texte):
     while pygame.mixer.music.get_busy():   # on attend la fin de la phrase avant de rendre la main
         pygame.time.wait(100)
     pygame.mixer.music.unload()            # libère le fichier pour la prochaine réponse
+
+
+def arreter_parole():
+    """Coupe Vigie au milieu d'une phrase (quand tu lui reparles, par exemple)."""
+    if pygame.mixer.get_init():
+        pygame.mixer.music.stop()
