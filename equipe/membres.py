@@ -16,7 +16,7 @@ class Specialiste:
     metier: str
     outils: tuple          # les seuls outils qu'il a le droit d'utiliser (contrôlé par le code)
     mission: str
-    tours_max: int = 14
+    tours_max: int = 20      # étapes maximum avant de devoir conclure
 
     def instructions(self):
         souvenirs = "\n".join(f"- {f}" for f in charger_memoire()) or "(rien)"

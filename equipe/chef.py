@@ -1,5 +1,5 @@
 """Le chef d'orchestre de la nuit : fait travailler chaque membre, puis écrit le rapport."""
-from cerveau import boucle
+from cerveau import ECHEC, boucle
 from outils import fiches
 from . import stockage
 from .membres import MEMBRES
@@ -36,14 +36,15 @@ def lancer_nuit():
                         evenement=lambda nom, args, qui=membre.nom: stockage.journal(f"{qui} -> {nom} {args}"),
                         tours_max=membre.tours_max, patience=PATIENCE_NUIT, budget=BUDGET_NUIT)
                     a_propose = any(p["id"] not in avant for p in stockage.toute_la_file())
-                    if a_propose and mot != "C'est fait.":
+                    sans_mot = mot in ("C'est fait.", ECHEC)
+                    if a_propose and not sans_mot:
                         break
                     # Un agent autonome vérifie que la mission est remplie avant de rendre la main.
                     # Personne n'est là pour le relancer : c'est le chef d'orchestre qui s'en charge.
                     stockage.journal(f"{membre.nom} a rendu la main trop tôt : relance n°{relance + 1}.")
                     conversation.append({"role": "user", "content": RELANCE_SANS_PROPOSITION if not a_propose
                                          else "Termine par ton mot du matin : 2 à 3 phrases sur la tendance de la nuit."})
-                resultat["mot"] = mot if mot != "C'est fait." else "Pas de mot du matin cette fois."
+                resultat["mot"] = mot if mot not in ("C'est fait.", ECHEC) else "Pas de mot du matin cette fois."
             except Exception as e:   # un membre en panne n'empêche pas les autres de travailler
                 resultat["erreur"] = str(e)
                 stockage.journal(f"{membre.nom} a échoué : {e}")

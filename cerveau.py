@@ -18,6 +18,9 @@ class CerveauIndisponible(Exception):
     pass
 
 
+ECHEC = "Je n'ai pas réussi à conclure : reformule ou découpe ta demande."   # tours épuisés
+
+
 def appeler_cerveau(messages, outils, patience=0):
     """Essaie chaque modèle de la liste : si le premier est saturé ou en panne, on passe au suivant.
 
@@ -134,4 +137,4 @@ def boucle(instructions, conversation, outils, evenement=ne_rien_afficher, tours
             evenement(nom, args or {})          # l'interface affiche la pastille pendant que l'outil travaille
             resultat = executer(nom, args, permis)
             conversation.append({"role": "tool", "tool_call_id": appel["id"], "content": en_texte(resultat)})
-    return "Je n'ai pas réussi à conclure : reformule ou découpe ta demande.", conversation
+    return ECHEC, conversation
