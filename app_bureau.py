@@ -13,11 +13,15 @@ import json
 import os
 import threading
 import time
+import webbrowser
+from datetime import datetime
 
 import keyboard   # raccourci clavier global, actif même quand Vigie est cachée
 import webview    # affiche la page HTML dans une vraie fenêtre Windows
 
 import voix
+from equipe import stockage
+from outils import equipe as outils_equipe
 from outils import pratique
 from outils.memoire import echanges, enregistrer_memoire, sauver_historique
 from vigie import (DOSSIER, GROQ_KEY, agent, charger_historique, charger_memoire,
@@ -50,6 +54,10 @@ PASTILLES = {
     "ouvrir": lambda a: ("Ouvrir", a.get("cible", "")),
     "copier": lambda a: ("Presse-papiers", "texte copié"),
     "retrouver_conversation": lambda a: ("Historique", a.get("recherche", "")),
+    "rapport_de_la_nuit": lambda a: ("Équipe", "point du matin"),
+    "decider": lambda a: ("Équipe", f"n°{a.get('numero', '')} : {a.get('decision', '')}"),
+    "lancer_equipe": lambda a: ("Équipe", "au travail"),
+    "proposer_sujet": lambda a: ("Iris", a.get("titre", "")),
 }
 
 
@@ -67,6 +75,8 @@ class Pont:
     # ----- Démarrage -----
     def _demarrer(self, *_):
         """Appelé quand la fenêtre est prête : on réaffiche le fil, puis on ouvre l'oreille."""
+        self._maj_file()
+        self._rattraper_la_nuit()
         fil = echanges(self._historique, depuis_separation=True)[-30:]
         if fil:
             self._js(f"vigie.historique({json.dumps(fil)})")
@@ -115,8 +125,30 @@ class Pont:
                 self._js(f"vigie.niveau({self._oreille.niveau:.2f})")
             time.sleep(0.08)
 
+    # ----- L'équipe -----
+    def _maj_file(self):
+        self._js(f"vigie.file({json.dumps(stockage.en_attente())}, {json.dumps(stockage.equipe_au_travail())})")
+
+    def _rattraper_la_nuit(self):
+        """Si le PC était éteint pendant la nuit, l'équipe travaille maintenant (une fois par jour, après 6 h)."""
+        if datetime.now().hour >= 6 and not stockage.rapport_du_jour() and not stockage.equipe_au_travail():
+            threading.Thread(target=outils_equipe.travailler_puis_prevenir, daemon=True).start()
+            time.sleep(0.3)
+            self._maj_file()
+
+    def trancher(self, numero, oui):
+        """Boutons Oui / Non du tiroir de l'équipe."""
+        stockage.decider(int(numero), bool(oui))
+        return {"liste": stockage.en_attente(), "au_travail": stockage.equipe_au_travail()}
+
+    def ouvrir_lien(self, url):
+        """Ouvre l'article dans ton navigateur (et surtout pas dans la fenêtre de Vigie)."""
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            webbrowser.open(url)
+
     def _annonce(self, message):
-        """Un minuteur sonne : Vigie l'affiche et le dit, sauf si elle est déjà en train de répondre."""
+        """Un minuteur sonne ou l'équipe a fini : Vigie l'affiche et le dit, sauf si elle répond déjà."""
+        self._maj_file()
         self._js(f"vigie.repondre({json.dumps(message)})")
         voix.bip()
         if not self._voix_active or self._occupe:
@@ -213,6 +245,7 @@ class Pont:
             self._veille()
         finally:
             self._occupe = False
+            self._maj_file()   # une décision prise à la voix met à jour le bouton de l'équipe
 
     def nouvelle_conversation(self):
         """Bouton « Nouvelle conversation » : page blanche pour le cerveau, l'ancien fil reste archivé."""

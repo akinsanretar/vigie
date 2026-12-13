@@ -6,18 +6,19 @@ Quitter : tape « quitter »
 Organisation du projet :
   config.py        les clés, les dossiers, les modèles
   outils/          les mains de Vigie, une famille par fichier (infos, mémoire, bureau, pratique)
-  vigie.py         le cerveau : instructions + boucle observer -> décider -> agir   (ce fichier)
+  cerveau.py       la boucle observer -> décider -> agir, commune à tous les agents
+  vigie.py         Vigie : ses instructions, sa mémoire de conversation   (ce fichier)
+  equipe/          les spécialistes qui travaillent la nuit, et la file de validation
+  nuit.py          lance l'équipe de nuit (appelé par le Planificateur de tâches Windows)
   voix.py          les oreilles et la voix
   app_bureau.py    l'application de bureau
 """
 import re
-import time
 from datetime import datetime
 
-import requests
-
-from config import DOSSIER, EFFORT, FICHIER_MEMOIRE, GROQ_KEY, MODELES  # noqa: F401 (réexportés pour l'appli)
-from outils import OUTILS, en_texte, executer, lire_arguments
+from cerveau import boucle, nettoyer_markdown  # noqa: F401 (nettoyer_markdown réexporté)
+from config import DOSSIER, FICHIER_MEMOIRE, GROQ_KEY  # noqa: F401 (réexportés pour l'appli)
+from outils import fiches
 from outils.memoire import FORMAT_DATE, charger_historique, charger_memoire, sauver_historique  # noqa: F401
 
 if not GROQ_KEY:
@@ -54,13 +55,20 @@ TES COMPÉTENCES
 - Météo : obtenir_meteo ; si tu ne connais pas sa ville, demande-la.
 - Veille IA et relation client : lire_veille. Résume chaque article avec tes mots et cite sa source.
 - Briefing : la météo de sa ville, les cours des titres qu'il suit ou détient, puis les 3 actualités de veille
-  les plus utiles pour lui. Moins d'une minute à l'oral.
+  les plus utiles pour lui. Moins d'une minute à l'oral. S'il y a des propositions de l'équipe à valider,
+  termine en disant combien, sans les détailler.
 - Notes : prendre_note dès qu'il dit « note », « retiens pour plus tard », « ajoute à ma liste » ; lire_notes pour les relire.
 - Présentations : creer_presentation. Rédige un vrai contenu, précis et utile, pas des généralités.
 - Documents Word : creer_document (lettre, compte rendu, fiche, plan...). Contenu complet et soigné.
 - Fichiers : lister_fichiers, lire_fichier, ouvrir_fichier. Tu ne travailles que dans son « Espace Vigie ».
 - Quotidien : minuteur et minuteurs pour les rappels, ouvrir pour un site ou une application,
   copier pour mettre un texte dans son presse-papiers.
+- Ton équipe : tu es la cheffe d'une équipe d'agents qui travaille la nuit. Iris, la veilleuse, prépare des sujets
+  pour sa newsletter sur l'IA dans la relation client. Les membres ne font que proposer : chaque proposition
+  attend sa décision. Quand il demande le point de l'équipe, « quoi de neuf cette nuit » ou son briefing,
+  utilise rapport_de_la_nuit : donne le mot de chaque membre en une phrase, puis présente les propositions
+  une par une (numéro, titre, intérêt pour lui) et demande oui ou non. Applique chaque réponse avec decider,
+  seulement quand il a clairement tranché. lancer_equipe fait travailler l'équipe tout de suite.
 - Mémoire : se_souvenir pour une information durable sur lui, oublier_fait si elle devient fausse.
   N'enregistre jamais de mot de passe, de numéro de compte ni de donnée de santé.
 
@@ -81,49 +89,6 @@ TON STYLE
 
 CE QUE TU SAIS DE TON UTILISATEUR
 {souvenirs}"""
-
-
-# ---------- LE CERVEAU ----------
-class CerveauIndisponible(Exception):
-    pass
-
-
-def appeler_cerveau(messages):
-    """Essaie chaque modèle de la liste : si le premier est saturé ou en panne, on passe au suivant."""
-    derniere_erreur = ""
-    for modele in MODELES:
-        for essai in range(2):
-            try:
-                r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                                  headers={"Authorization": f"Bearer {GROQ_KEY}"},
-                                  json={"model": modele, "messages": messages, "tools": OUTILS,
-                                        "reasoning_effort": EFFORT},
-                                  timeout=60)
-            except requests.RequestException as e:
-                derniere_erreur = f"connexion impossible ({e.__class__.__name__})"
-                time.sleep(1)
-                continue
-            if r.status_code == 200:
-                return r.json()["choices"][0]["message"]
-            derniere_erreur = f"erreur {r.status_code} : {r.text[:200]}"
-            if r.status_code == 429 or r.status_code >= 500:   # saturé ou en panne : on réessaie, puis on change
-                time.sleep(1.5 * (essai + 1))
-                continue
-            if r.status_code == 400 and "tool" in r.text.lower():
-                # le modèle a mal formulé un appel d'outil : un nouvel essai suffit souvent
-                continue
-            break   # autre erreur (clé invalide...) : inutile d'insister avec ce modèle
-    raise CerveauIndisponible(f"Le cerveau ne répond pas : {derniere_erreur}")
-
-
-# ---------- LE FILET DE SÉCURITÉ DU FORMAT ----------
-# La consigne « pas de Markdown » augmente les chances, mais ne garantit rien.
-# Ce qui doit être garanti se code : on nettoie donc la réponse avant de l'afficher.
-def nettoyer_markdown(texte):
-    texte = re.sub(r"\*\*(.+?)\*\*", r"\1", texte)                         # **gras**
-    texte = re.sub(r"__(.+?)__", r"\1", texte)                             # __gras__
-    texte = re.sub(r"^[ \t]*#{1,6}[ \t]*", "", texte, flags=re.MULTILINE)  # # titres
-    return texte.replace("`", "")                                          # `code`
 
 
 # ---------- LA MÉMOIRE COURTE ----------
@@ -167,28 +132,16 @@ def afficher_outil(nom, args):
 
 
 def agent(question, historique, evenement=afficher_outil):
-    """historique = la mémoire courte : les échanges de la conversation en cours.
+    """historique = tout le fil des conversations (le cerveau n'en voit que la fin, via pour_le_cerveau).
     evenement = qui prévenir quand Vigie utilise une main (le terminal, ou l'interface)."""
     historique = historique + [{"role": "user", "content": question,
                                 "quand": datetime.now().strftime(FORMAT_DATE)}]
-    for tour in range(10):   # une demande complexe peut enchaîner plusieurs outils
-        messages = [{"role": "system", "content": construire_instructions()}] + pour_le_cerveau(historique)
-        reponse = appeler_cerveau(messages)
-        if not reponse.get("tool_calls"):
-            texte = nettoyer_markdown(reponse.get("content") or "").strip()
-            texte = re.sub(r"^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}\]\s*", "", texte) or "C'est fait."
-            historique.append({"role": "assistant", "content": texte})
-            sauver_historique(historique)   # le fil survit à la fermeture de Vigie
-            return texte, historique
-        historique.append({"role": "assistant", "content": reponse.get("content") or "",
-                           "tool_calls": reponse["tool_calls"]})
-        for appel in reponse["tool_calls"]:
-            nom = appel["function"]["name"]
-            args = lire_arguments(appel["function"].get("arguments"))
-            evenement(nom, args or {})          # l'interface affiche la pastille pendant que l'outil travaille
-            resultat = executer(nom, args)
-            historique.append({"role": "tool", "tool_call_id": appel["id"], "content": en_texte(resultat)})
-    return "Je n'ai pas réussi à conclure : reformule ou découpe ta demande.", historique
+    texte, historique = boucle(construire_instructions, historique, fiches(), evenement, vue=pour_le_cerveau)
+    texte = re.sub(r"^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}\]\s*", "", texte) or "C'est fait."
+    if historique[-1]["role"] == "assistant":
+        historique[-1]["content"] = texte
+    sauver_historique(historique)   # le fil survit à la fermeture de Vigie
+    return texte, historique
 
 
 # ---------- LA CONVERSATION ----------

@@ -1,0 +1,39 @@
+"""Le chef d'orchestre de la nuit : fait travailler chaque membre, puis écrit le rapport."""
+from cerveau import boucle
+from outils import fiches
+from . import stockage
+from .membres import MEMBRES
+
+
+def lancer_nuit():
+    """Fait travailler toute l'équipe. Renvoie le rapport, ou None si une équipe travaille déjà."""
+    if not stockage.prendre_verrou():
+        stockage.journal("Équipe déjà au travail : lancement ignoré.")
+        return None
+    try:
+        stockage.journal("=== Début de la nuit ===")
+        resultats = []
+        for membre in MEMBRES:
+            stockage.AGENT_COURANT = membre.nom
+            avant = {p["id"] for p in stockage.toute_la_file()}
+            stockage.journal(f"{membre.nom} commence.")
+            resultat = {"nom": membre.nom, "metier": membre.metier}
+            try:
+                mot, _ = boucle(membre.instructions(),
+                                [{"role": "user", "content": "Commence ton travail de la nuit."}],
+                                fiches(membre.outils),
+                                evenement=lambda nom, args, qui=membre.nom: stockage.journal(f"{qui} -> {nom} {args}"),
+                                tours_max=membre.tours_max)
+                resultat["mot"] = mot
+            except Exception as e:   # un membre en panne n'empêche pas les autres de travailler
+                resultat["erreur"] = str(e)
+                stockage.journal(f"{membre.nom} a échoué : {e}")
+            resultat["propositions"] = [p for p in stockage.toute_la_file() if p["id"] not in avant]
+            stockage.journal(f"{membre.nom} a fini : {len(resultat['propositions'])} proposition(s).")
+            resultats.append(resultat)
+        rapport = stockage.ecrire_rapport(resultats)
+        stockage.journal("=== Fin de la nuit ===")
+        return rapport
+    finally:
+        stockage.AGENT_COURANT = "?"
+        stockage.liberer_verrou()
