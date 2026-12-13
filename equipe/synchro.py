@@ -96,7 +96,9 @@ def synchroniser():
         if fusion != distante:
             stockage._ecrire(stockage.FICHIER_FILE, fusion)
             _git("add", stockage.FICHIER_FILE.name)
-            _git("commit", "-m", f"Décisions du {datetime.now().strftime(stockage.FORMAT)}")
+            # Signature fixe : pas besoin que git soit configuré avec ton nom sur ce PC
+            _git("-c", "user.name=Vigie (PC)", "-c", "user.email=vigie@users.noreply.github.com",
+                 "commit", "-m", f"Décisions du {datetime.now().strftime(stockage.FORMAT)}")
             envoi = _git("push", "origin", f"HEAD:{branche.split('/', 1)[1]}")
             if envoi.returncode:
                 # Pas grave : tes décisions restent dans le fichier et repartiront à la prochaine synchro.
