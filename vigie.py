@@ -18,7 +18,7 @@ import requests
 
 from config import DOSSIER, EFFORT, FICHIER_MEMOIRE, GROQ_KEY, MODELES  # noqa: F401 (réexportés pour l'appli)
 from outils import OUTILS, en_texte, executer, lire_arguments
-from outils.memoire import charger_memoire  # noqa: F401 (réexporté pour l'appli)
+from outils.memoire import FORMAT_DATE, charger_historique, charger_memoire, sauver_historique  # noqa: F401
 
 if not GROQ_KEY:
     raise SystemExit("Clé Groq manquante : copie .env.example en .env et colle ta clé dedans.")
@@ -72,6 +72,10 @@ TON STYLE
 - Tes réponses sont souvent lues à voix haute : va à l'essentiel, en 2 à 4 phrases, sauf s'il demande des détails.
   Quand tu as créé un fichier, ne récite pas son contenu : dis ce que tu as fait et où il se trouve.
 - Si ta réponse précédente a été interrompue, ne la répète pas : réponds à sa nouvelle demande.
+- Chaque message de l'utilisateur commence par sa date et son heure entre crochets : sers-t'en pour situer
+  les échanges dans le temps, mais ne les écris jamais dans tes réponses.
+- Quand il rebondit sur un échange précédent (« et pour demain ? », « reprends ce point »), appuie-toi sur
+  la conversation. S'il parle d'un sujet plus ancien que ce que tu vois, utilise retrouver_conversation.
 - Texte brut uniquement : jamais de Markdown (pas d'astérisques, pas de dièses, pas de tableaux).
   Phrases courtes et, si besoin, listes avec des tirets.
 
@@ -123,16 +127,38 @@ def nettoyer_markdown(texte):
 
 
 # ---------- LA MÉMOIRE COURTE ----------
-ECHANGES_GARDES = 10   # au-delà, les plus anciens échanges sont oubliés : réponses plus rapides et moins chères
+ECHANGES_GARDES = 12   # le cerveau voit les 12 derniers échanges ; les plus anciens restent sur le disque
 
 
 def raccourcir(historique):
-    """Garde les derniers échanges, en coupant toujours AVANT une question de l'utilisateur
-    (couper au milieu d'un appel d'outil rendrait l'historique illisible pour le cerveau)."""
+    """Ne garde que la conversation en cours (après le dernier « Nouvelle conversation »),
+    et seulement ses derniers échanges. On coupe toujours AVANT une question de l'utilisateur :
+    couper au milieu d'un appel d'outil rendrait l'historique illisible pour le cerveau."""
+    separations = [i for i, m in enumerate(historique) if m["role"] == "separation"]
+    if separations:
+        historique = historique[separations[-1] + 1:]
     questions = [i for i, m in enumerate(historique) if m["role"] == "user"]
-    if len(questions) <= ECHANGES_GARDES:
-        return historique
-    return historique[questions[-ECHANGES_GARDES]:]
+    if len(questions) > ECHANGES_GARDES:
+        historique = historique[questions[-ECHANGES_GARDES]:]
+    return historique
+
+
+def pour_le_cerveau(historique):
+    """Traduit notre historique dans le format exact attendu par l'API (elle refuse les champs inconnus)."""
+    messages = []
+    for m in raccourcir(historique):
+        propre = {k: m[k] for k in ("role", "content", "tool_calls", "tool_call_id") if k in m}
+        if m["role"] == "user" and m.get("quand"):
+            propre["content"] = f"[{m['quand']}] {m['content']}"
+        messages.append(propre)
+    return messages
+
+
+def nouvelle_conversation(historique):
+    """Le cerveau repart d'une page blanche, mais rien n'est effacé : l'ancien fil reste consultable."""
+    historique = historique + [{"role": "separation", "quand": datetime.now().strftime(FORMAT_DATE)}]
+    sauver_historique(historique)
+    return historique
 
 
 # ---------- LA BOUCLE : observer -> décider -> agir ----------
@@ -143,13 +169,16 @@ def afficher_outil(nom, args):
 def agent(question, historique, evenement=afficher_outil):
     """historique = la mémoire courte : les échanges de la conversation en cours.
     evenement = qui prévenir quand Vigie utilise une main (le terminal, ou l'interface)."""
-    historique = raccourcir(historique) + [{"role": "user", "content": question}]
+    historique = historique + [{"role": "user", "content": question,
+                                "quand": datetime.now().strftime(FORMAT_DATE)}]
     for tour in range(10):   # une demande complexe peut enchaîner plusieurs outils
-        messages = [{"role": "system", "content": construire_instructions()}] + historique
+        messages = [{"role": "system", "content": construire_instructions()}] + pour_le_cerveau(historique)
         reponse = appeler_cerveau(messages)
         if not reponse.get("tool_calls"):
-            texte = nettoyer_markdown(reponse.get("content") or "").strip() or "C'est fait."
+            texte = nettoyer_markdown(reponse.get("content") or "").strip()
+            texte = re.sub(r"^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}\]\s*", "", texte) or "C'est fait."
             historique.append({"role": "assistant", "content": texte})
+            sauver_historique(historique)   # le fil survit à la fermeture de Vigie
             return texte, historique
         historique.append({"role": "assistant", "content": reponse.get("content") or "",
                            "tool_calls": reponse["tool_calls"]})
@@ -164,8 +193,8 @@ def agent(question, historique, evenement=afficher_outil):
 
 # ---------- LA CONVERSATION ----------
 def main():
-    print("Vigie est prête. Pose ta question (ou tape « quitter »).")
-    historique = []
+    print("Vigie est prête. Pose ta question (ou tape « quitter », ou « nouvelle » pour repartir de zéro).")
+    historique = charger_historique()
     while True:
         try:
             question = input("\nToi > ").strip()
@@ -174,6 +203,10 @@ def main():
         if question.lower() in {"quitter", "exit", "q"}:
             break
         if not question:
+            continue
+        if question.lower() == "nouvelle":
+            historique = nouvelle_conversation(historique)
+            print("\nVigie > Nouvelle conversation. Je t'écoute.")
             continue
         try:
             reponse, historique = agent(question, historique)

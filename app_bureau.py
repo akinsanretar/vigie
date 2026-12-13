@@ -19,8 +19,9 @@ import webview    # affiche la page HTML dans une vraie fenêtre Windows
 
 import voix
 from outils import pratique
-from outils.memoire import enregistrer_memoire
-from vigie import DOSSIER, GROQ_KEY, agent, charger_memoire
+from outils.memoire import echanges, enregistrer_memoire, sauver_historique
+from vigie import (DOSSIER, GROQ_KEY, agent, charger_historique, charger_memoire,
+                   nouvelle_conversation)
 
 RACCOURCI = "ctrl+space"
 LARGEUR, HAUTEUR = 400, 720
@@ -48,6 +49,7 @@ PASTILLES = {
     "minuteurs": lambda a: ("Minuteurs", a.get("annuler") or "en cours"),
     "ouvrir": lambda a: ("Ouvrir", a.get("cible", "")),
     "copier": lambda a: ("Presse-papiers", "texte copié"),
+    "retrouver_conversation": lambda a: ("Historique", a.get("recherche", "")),
 }
 
 
@@ -55,7 +57,7 @@ class Pont:
     """Tout ce que l'interface peut demander à Python (window.pywebview.api.*)."""
 
     def __init__(self):
-        self._historique = []      # la mémoire courte de la conversation
+        self._historique = charger_historique()   # le fil des conversations, gardé sur le disque
         self._voix_active = True
         self._micro_actif = True
         self._occupe = False
@@ -64,7 +66,10 @@ class Pont:
 
     # ----- Démarrage -----
     def _demarrer(self, *_):
-        """Appelé quand la fenêtre est prête : on ouvre l'oreille."""
+        """Appelé quand la fenêtre est prête : on réaffiche le fil, puis on ouvre l'oreille."""
+        fil = echanges(self._historique, depuis_separation=True)[-30:]
+        if fil:
+            self._js(f"vigie.historique({json.dumps(fil)})")
         try:
             self._oreille = voix.Oreille(MODELE_REVEIL, self._reveil, self._question, self._interruption)
         except Exception as e:
@@ -200,6 +205,7 @@ class Pont:
                 if self._interrompu:
                     # On le dit au cerveau : tu n'as pas entendu la fin de sa réponse
                     self._historique[-1]["content"] += "\n[Réponse interrompue par l'utilisateur avant la fin.]"
+                    sauver_historique(self._historique)
                     return
             self._veille()
         except Exception as e:
@@ -207,6 +213,13 @@ class Pont:
             self._veille()
         finally:
             self._occupe = False
+
+    def nouvelle_conversation(self):
+        """Bouton « Nouvelle conversation » : page blanche pour le cerveau, l'ancien fil reste archivé."""
+        if self._occupe:
+            return False
+        self._historique = nouvelle_conversation(self._historique)
+        return True
 
     def souvenirs(self):
         return charger_memoire()

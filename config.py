@@ -24,7 +24,8 @@ MODELES = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
 EFFORT = "low"
 
 # ---------- LES FICHIERS ----------
-FICHIER_MEMOIRE = os.path.join(DOSSIER, "memoire_vigie.json")
+FICHIER_MEMOIRE = os.path.join(DOSSIER, "memoire_vigie.json")         # les faits durables sur toi
+FICHIER_HISTORIQUE = os.path.join(DOSSIER, "historique_vigie.json")   # le fil de vos conversations
 
 # L'espace de travail : le SEUL dossier où Vigie a le droit d'écrire.
 # Attention : Windows ne distingue pas les majuscules. « Documents\Vigie » serait le même dossier
