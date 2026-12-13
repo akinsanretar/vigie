@@ -1,8 +1,9 @@
 """Les outils de l'équipe : ceux de la veilleuse (privés) et ceux de Vigie, la cheffe d'équipe."""
 import threading
+import webbrowser
 from datetime import datetime
 
-from equipe import stockage
+from equipe import stockage, synchro
 from . import entier, outil, texte
 
 MAX_PROPOSITIONS_PAR_NUIT = 5   # garanti par le code : la file ne déborde jamais
@@ -32,6 +33,7 @@ def proposer_sujet(titre, resume, interet, source, lien):
 @outil("Donne le point de l'équipe : le dernier rapport de nuit (ce que chaque membre a fait) "
        "et les propositions qui attendent sa décision, avec leur numéro.")
 def rapport_de_la_nuit():
+    synchro.synchroniser()   # en mode cloud : on récupère d'abord le travail de la nuit
     rapport = stockage.dernier_rapport()
     membres = [{"nom": m["nom"], "mot": m.get("mot") or f"en panne : {m.get('erreur')}",
                 "propositions": len(m.get("propositions", []))} for m in (rapport or {}).get("membres", [])]
@@ -52,13 +54,22 @@ def decider(numero, decision):
     faits = [p["titre"] for n in numeros if (p := stockage.decider(n, oui))]
     if not faits:
         return {"erreur": f"Aucune proposition n°{numero} en attente."}
+    synchro.synchroniser_en_fond()   # en mode cloud : Iris doit connaître ta décision dès la nuit prochaine
     return {"ok": True, "decision": "retenu" if oui else "écarté", "propositions": faits,
             "reste_a_valider": len(stockage.en_attente())}
 
 
 @outil("Lance tout de suite l'équipe de nuit (d'habitude elle travaille seule vers 5 h 30). "
-       "Elle travaille en arrière-plan pendant 1 à 3 minutes, puis Vigie prévient l'utilisateur.")
+       "Sur le PC, elle travaille en arrière-plan 1 à 3 minutes, puis Vigie prévient l'utilisateur. "
+       "Si l'équipe vit sur GitHub, ouvre la page qui permet de la lancer.")
 def lancer_equipe():
+    if synchro.est_relie():
+        # L'équipe vit sur GitHub : on ouvre la page où un bouton la lance tout de suite.
+        page = synchro.adresse_web()
+        if page:
+            webbrowser.open(page + "/actions/workflows/nuit.yml")
+        return {"info": "L'équipe travaille sur GitHub. J'ai ouvert la page : clique sur « Run workflow ». "
+                        "Les propositions arriveront dans Vigie quelques minutes après."}
     if stockage.equipe_au_travail():
         return {"info": "L'équipe est déjà au travail."}
     threading.Thread(target=travailler_puis_prevenir, daemon=True).start()

@@ -20,7 +20,7 @@ import keyboard   # raccourci clavier global, actif même quand Vigie est caché
 import webview    # affiche la page HTML dans une vraie fenêtre Windows
 
 import voix
-from equipe import stockage
+from equipe import stockage, synchro
 from outils import equipe as outils_equipe
 from outils import pratique
 from outils.memoire import echanges, enregistrer_memoire, sauver_historique
@@ -130,7 +130,11 @@ class Pont:
         self._js(f"vigie.file({json.dumps(stockage.en_attente())}, {json.dumps(stockage.equipe_au_travail())})")
 
     def _rattraper_la_nuit(self):
-        """Si le PC était éteint pendant la nuit, l'équipe travaille maintenant (une fois par jour, après 6 h)."""
+        """Mode cloud : on récupère le travail de la nuit sur GitHub.
+        Mode PC : si le PC était éteint pendant la nuit, l'équipe travaille maintenant (après 6 h)."""
+        if synchro.est_relie():
+            synchro.synchroniser_en_fond(apres=lambda _: self._maj_file())
+            return
         if datetime.now().hour >= 6 and not stockage.rapport_du_jour() and not stockage.equipe_au_travail():
             threading.Thread(target=outils_equipe.travailler_puis_prevenir, daemon=True).start()
             time.sleep(0.3)
@@ -139,6 +143,7 @@ class Pont:
     def trancher(self, numero, oui):
         """Boutons Oui / Non du tiroir de l'équipe."""
         stockage.decider(int(numero), bool(oui))
+        synchro.synchroniser_en_fond()
         return {"liste": stockage.en_attente(), "au_travail": stockage.equipe_au_travail()}
 
     def ouvrir_lien(self, url):

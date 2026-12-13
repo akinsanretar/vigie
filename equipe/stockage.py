@@ -1,15 +1,17 @@
 """La mémoire de l'équipe : file de validation, rapports de nuit, journal, verrou.
 
 Tout est rangé dans Documents\\Espace Vigie\\Équipe, en dehors du code (donc jamais publié).
+Dans le cloud, GitHub indique un autre dossier grâce à la variable d'environnement VIGIE_EQUIPE.
 """
 import json
 import os
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from config import ESPACE
 
-DOSSIER = ESPACE / "Équipe"
+DOSSIER = Path(os.getenv("VIGIE_EQUIPE") or ESPACE / "Équipe")
 FICHIER_FILE = DOSSIER / "file_validation.json"
 FICHIER_RAPPORT = DOSSIER / "dernier_rapport.json"
 FICHIER_JOURNAL = DOSSIER / "journal.log"
@@ -42,6 +44,9 @@ def _ecrire(chemin, donnees):
 # La nuit, personne ne regarde l'écran. Le journal est la seule trace de ce qui s'est passé.
 def journal(message):
     DOSSIER.mkdir(parents=True, exist_ok=True)
+    if FICHIER_JOURNAL.exists() and FICHIER_JOURNAL.stat().st_size > 300_000:   # on garde les entrées récentes
+        lignes = FICHIER_JOURNAL.read_text(encoding="utf-8").splitlines(keepends=True)
+        FICHIER_JOURNAL.write_text("".join(lignes[len(lignes) // 2:]), encoding="utf-8")
     with open(FICHIER_JOURNAL, "a", encoding="utf-8") as f:
         f.write(f"{datetime.now().strftime('%d/%m/%Y %H:%M:%S')}  {message}\n")
 
