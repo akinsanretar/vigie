@@ -6,6 +6,9 @@ from .membres import MEMBRES
 
 # La nuit, personne n'attend : si Groq demande de ralentir, on accepte jusqu'à 3 minutes d'attente.
 PATIENCE_NUIT = 180
+# L'offre gratuite de Groq refuse une demande de plus de 8 000 « tokens » (morceaux de mots) :
+# on garde la mémoire de travail sous 14 000 caractères, environ 4 500 tokens, consignes en plus.
+BUDGET_NUIT = 14000
 
 
 def lancer_nuit():
@@ -27,7 +30,8 @@ def lancer_nuit():
                                 fiches(membre.outils),
                                 evenement=lambda nom, args, qui=membre.nom: stockage.journal(f"{qui} -> {nom} {args}"),
                                 tours_max=membre.tours_max,
-                                patience=PATIENCE_NUIT)
+                                patience=PATIENCE_NUIT,
+                                budget=BUDGET_NUIT)
                 resultat["mot"] = mot
             except Exception as e:   # un membre en panne n'empêche pas les autres de travailler
                 resultat["erreur"] = str(e)

@@ -76,7 +76,30 @@ def ne_rien_afficher(nom, args):
     pass
 
 
-def boucle(instructions, conversation, outils, evenement=ne_rien_afficher, tours_max=10, vue=None, patience=0):
+def alleger(messages, budget):
+    """Garde la mémoire de travail sous un budget de caractères.
+
+    Chaque résultat d'outil s'ajoute à la conversation, et le cerveau relit TOUT à chaque tour.
+    Au-delà d'une certaine taille, Groq refuse la demande (erreur 413). On réduit donc les plus
+    anciens résultats d'outils à un extrait : le cerveau les a déjà lus et en a tiré ce qu'il voulait."""
+    messages = [dict(m) for m in messages]
+    taille = sum(len(m.get("content") or "") for m in messages)
+    outils_lus = [m for m in messages if m["role"] == "tool"]
+    for m in outils_lus[:-1]:                 # le dernier résultat reste toujours entier...
+        if taille <= budget:
+            break
+        if len(m["content"]) > 500:
+            taille -= len(m["content"]) - 400
+            m["content"] = m["content"][:400] + " …[résultat déjà lu, réduit pour économiser la mémoire]"
+    if taille > budget and outils_lus:        # ...sauf s'il est trop gros à lui seul
+        dernier = outils_lus[-1]
+        garde = max(1000, len(dernier["content"]) - (taille - budget))
+        dernier["content"] = dernier["content"][:garde] + " …[tronqué]"
+    return messages
+
+
+def boucle(instructions, conversation, outils, evenement=ne_rien_afficher, tours_max=10, vue=None, patience=0,
+           budget=None):
     """Fait travailler un agent jusqu'à ce qu'il réponde sans demander d'outil.
 
     instructions : texte, ou fonction qui le fabrique (reconstruit à chaque tour)
@@ -84,12 +107,21 @@ def boucle(instructions, conversation, outils, evenement=ne_rien_afficher, tours
     outils       : les fiches des outils prêtés à CET agent (et à lui seul)
     vue          : facultatif, transforme la conversation avant envoi (raccourcir, dater...)
     patience     : secondes d'attente acceptées si Groq demande de ralentir (utile la nuit)
+    budget       : taille maximale (en caractères) de la mémoire de travail envoyée au cerveau
     Renvoie (texte final, conversation complétée)."""
     permis = {o["function"]["name"] for o in outils}
     for _ in range(tours_max):
         consigne = instructions() if callable(instructions) else instructions
-        messages = [{"role": "system", "content": consigne}] + (vue(conversation) if vue else conversation)
-        reponse = appeler_cerveau(messages, outils, patience)
+        echanges = vue(conversation) if vue else conversation
+        if budget:
+            echanges = alleger(echanges, budget)
+        try:
+            reponse = appeler_cerveau([{"role": "system", "content": consigne}] + echanges, outils, patience)
+        except CerveauIndisponible as e:
+            if not budget or "413" not in str(e) or budget < 4000:
+                raise
+            budget = int(budget * 0.6)   # demande encore trop grosse : on serre la ceinture et on réessaie
+            continue
         if not reponse.get("tool_calls"):
             texte = nettoyer_markdown(reponse.get("content") or "").strip() or "C'est fait."
             conversation.append({"role": "assistant", "content": texte})
