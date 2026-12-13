@@ -8,3 +8,5 @@ numpy
 pywebview
 keyboard
 vosk
+python-pptx
+python-docx

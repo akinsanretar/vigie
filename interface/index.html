@@ -30,6 +30,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--mer);outline-of
 .ico:hover{background:rgba(127,227,212,.08);color:var(--ecume)}
 .ico svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .ico[aria-pressed=false] .on,.ico[aria-pressed=true] .off{display:none}
+#b-fermer:hover{background:rgba(255,107,74,.12);color:#ff6b4a}
 </style>
 <main class="hud" id="hud">
   <header class="haut pywebview-drag-region">
@@ -38,6 +39,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--mer);outline-of
     <button class="ico" id="b-micro" title="Micro actif" aria-label="Micro" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="off" d="M4 4l16 16"/></svg></button>
     <button class="ico" id="b-voix" title="Voix activée" aria-label="Voix" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path class="on" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="off" d="M17 9l5 6M22 9l-5 6"/></svg></button>
     <button class="ico" id="b-reduire" title="Réduire" aria-label="Réduire"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+    <button class="ico" id="b-fermer" title="Fermer Vigie" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
   </header>
 
 <style>
@@ -241,6 +243,7 @@ $("b-fermer-tiroir").onclick = () => $("tiroir").classList.remove("ouvert");
 $("b-voix").onclick = () => { voix = !voix; $("b-voix").setAttribute("aria-pressed", voix); $("b-voix").title = voix ? "Voix activée" : "Voix coupée"; if (api()) api().regler_voix(voix); };
 $("b-micro").onclick = () => { micro = !micro; $("b-micro").setAttribute("aria-pressed", micro); $("b-micro").title = micro ? "Micro actif" : "Micro coupé"; if (api()) api().regler_micro(micro); else V.etat(micro ? "veille" : "coupe"); };
 $("b-reduire").onclick = () => { if (api()) api().reduire(); };
+$("b-fermer").onclick = () => { if (api()) api().fermer(); };
 /* Dans l'application, Ctrl + Espace est géré par Python (raccourci global) : on ne le double pas ici. */
 addEventListener("keydown", e => { if (e.ctrlKey && e.code === "Space"){ e.preventDefault(); if (!api()) parler(); } if (e.key === "Escape") $("tiroir").classList.remove("ouvert"); });
 

@@ -18,7 +18,9 @@ import keyboard   # raccourci clavier global, actif même quand Vigie est caché
 import webview    # affiche la page HTML dans une vraie fenêtre Windows
 
 import voix
-from vigie import DOSSIER, FICHIER_MEMOIRE, GROQ_KEY, agent, charger_memoire
+from outils import pratique
+from outils.memoire import enregistrer_memoire
+from vigie import DOSSIER, GROQ_KEY, agent, charger_memoire
 
 RACCOURCI = "ctrl+space"
 LARGEUR, HAUTEUR = 400, 720
@@ -29,7 +31,23 @@ PASTILLES = {
     "obtenir_meteo": lambda a: ("Météo", a.get("ville", "")),
     "obtenir_cours": lambda a: ("Bourse", a.get("symbole", "")),
     "lire_veille": lambda a: ("Veille", a.get("mots_cles") or "dernières actus"),
+    "rechercher_web": lambda a: ("Web", a.get("requete", "")),
+    "lire_page": lambda a: ("Lecture", a.get("url", "")),
     "se_souvenir": lambda a: ("Mémoire", "nouveau souvenir"),
+    "oublier_fait": lambda a: ("Mémoire", "oubli : " + a.get("recherche", "")),
+    "prendre_note": lambda a: ("Note", a.get("carnet") or "Notes rapides"),
+    "lire_notes": lambda a: ("Notes", a.get("recherche") or a.get("carnet") or "relecture"),
+    "creer_presentation": lambda a: ("Diapos", a.get("titre", "")),
+    "creer_document": lambda a: ("Word", a.get("titre", "")),
+    "lister_fichiers": lambda a: ("Fichiers", "liste"),
+    "lire_fichier": lambda a: ("Fichiers", a.get("nom", "")),
+    "ouvrir_fichier": lambda a: ("Ouvrir", a.get("nom", "")),
+    "calculer": lambda a: ("Calcul", a.get("expression", "")),
+    "calendrier": lambda a: ("Calendrier", a.get("date_cible") or "aujourd'hui"),
+    "minuteur": lambda a: ("Minuteur", f"{a.get('minutes', '')} min · {a.get('message', '')}"),
+    "minuteurs": lambda a: ("Minuteurs", a.get("annuler") or "en cours"),
+    "ouvrir": lambda a: ("Ouvrir", a.get("cible", "")),
+    "copier": lambda a: ("Presse-papiers", "texte copié"),
 }
 
 
@@ -56,6 +74,7 @@ class Pont:
             self._js('vigie.repondre("« Dis Vigie » n’est pas encore installé : lance installer_modele.py. '
                      'En attendant, utilise Ctrl + Espace.")')
         threading.Thread(target=self._suivre_niveau, daemon=True).start()
+        pratique.annoncer = self._annonce   # les minuteurs parlent à travers l'application
 
     # ----- Python -> interface -----
     def _js(self, code):
@@ -90,6 +109,21 @@ class Pont:
             if self._oreille and self._oreille.mode == "question":
                 self._js(f"vigie.niveau({self._oreille.niveau:.2f})")
             time.sleep(0.08)
+
+    def _annonce(self, message):
+        """Un minuteur sonne : Vigie l'affiche et le dit, sauf si elle est déjà en train de répondre."""
+        self._js(f"vigie.repondre({json.dumps(message)})")
+        voix.bip()
+        if not self._voix_active or self._occupe:
+            return
+        self._occupe = True
+        try:
+            self._mode("parole" if self._micro_actif else "coupe")
+            self._etat("parole")
+            voix.parler(message)
+            self._veille()
+        finally:
+            self._occupe = False
 
     # ----- Ce que l'oreille signale -----
     def _reveil(self):
@@ -181,8 +215,7 @@ class Pont:
         memoire = charger_memoire()
         if 0 <= index < len(memoire):
             memoire.pop(index)
-            with open(FICHIER_MEMOIRE, "w", encoding="utf-8") as f:
-                json.dump(memoire, f, ensure_ascii=False, indent=1)
+            enregistrer_memoire(memoire)
         return memoire
 
     def regler_voix(self, active):
@@ -198,6 +231,10 @@ class Pont:
 
     def reduire(self):
         fenetre.minimize()
+
+    def fermer(self):
+        voix.arreter_parole()
+        fenetre.destroy()
 
 
 def raccourci_global():

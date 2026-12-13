@@ -15,6 +15,7 @@ import re
 import tempfile
 import threading
 import wave
+from concurrent.futures import ThreadPoolExecutor
 
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"  # évite le message d'accueil de pygame
 
@@ -34,7 +35,8 @@ DUREE_MINIMALE = 0.5           # en secondes : en dessous, on considère que tu 
 VOCABULAIRE = ("Conversation avec Vigie, mon assistant personnel. Bourse : ETF, PEA, action, cours, "
                "Nvidia, Apple, Microsoft, Trade Republic, je détiens, je suis ce titre. "
                "Veille : quoi de neuf sur l'IA, les agents IA, l'intelligence artificielle, "
-               "la relation client, les chatbots. Météo, agenda, mails, briefing du matin.")
+               "la relation client, les chatbots. Météo, agenda, mails, briefing du matin. "
+               "Prends une note, crée une présentation PowerPoint, un document Word, lance un minuteur.")
 
 
 # ---------- LES OREILLES ----------
@@ -197,16 +199,58 @@ def nettoyer_pour_oral(texte):
     return " ".join(l for l in lignes if l).replace("*", "").replace("#", "")
 
 
+# La voix est préparée phrase par phrase : pendant que Vigie dit la première phrase,
+# la suivante est déjà en cours de fabrication. Elle commence donc à parler bien plus tôt.
+_coupure = threading.Event()
+
+
+def _decouper(texte, taille=260):
+    """Première phrase seule (pour démarrer vite), puis des morceaux d'environ 260 caractères."""
+    phrases = [p for p in re.split(r"(?<=[.!?…])\s+", texte) if p.strip()]
+    if not phrases:
+        return []
+    morceaux, courant = [phrases[0]], ""
+    for phrase in phrases[1:]:
+        if courant and len(courant) + len(phrase) > taille:
+            morceaux.append(courant)
+            courant = phrase
+        else:
+            courant = f"{courant} {phrase}".strip()
+    if courant:
+        morceaux.append(courant)
+    return morceaux
+
+
+def _fabriquer(texte, fichier):
+    asyncio.run(edge_tts.Communicate(texte, VOIX).save(fichier))
+
+
 def parler(texte):
-    fichier = os.path.join(tempfile.gettempdir(), "vigie_reponse.mp3")
-    asyncio.run(edge_tts.Communicate(nettoyer_pour_oral(texte), VOIX).save(fichier))
+    _coupure.clear()
+    morceaux = _decouper(nettoyer_pour_oral(texte))
+    if not morceaux:
+        return
     if not pygame.mixer.get_init():
         pygame.mixer.init()
-    pygame.mixer.music.load(fichier)
-    pygame.mixer.music.play()
-    while pygame.mixer.music.get_busy():   # on attend la fin de la phrase avant de rendre la main
-        pygame.time.wait(100)
-    pygame.mixer.music.unload()            # libère le fichier pour la prochaine réponse
+    fichiers = [os.path.join(tempfile.gettempdir(), f"vigie_voix_{i}.mp3") for i in range(3)]
+    atelier = ThreadPoolExecutor(max_workers=1)        # un ouvrier qui fabrique la phrase suivante
+    en_cours = atelier.submit(_fabriquer, morceaux[0], fichiers[0])
+    try:
+        for i in range(len(morceaux)):
+            en_cours.result()                          # attend que le morceau i soit prêt
+            if _coupure.is_set():
+                break
+            if i + 1 < len(morceaux):
+                en_cours = atelier.submit(_fabriquer, morceaux[i + 1], fichiers[(i + 1) % 3])
+            pygame.mixer.music.load(fichiers[i % 3])
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy() and not _coupure.is_set():
+                pygame.time.wait(50)
+            pygame.mixer.music.unload()                # libère le fichier pour la suite
+            if _coupure.is_set():
+                break
+    finally:
+        atelier.shutdown(wait=False)
 
 
 _fichier_bip = None
@@ -231,5 +275,6 @@ def bip():
 
 def arreter_parole():
     """Coupe Vigie au milieu d'une phrase (quand tu lui reparles, par exemple)."""
+    _coupure.set()
     if pygame.mixer.get_init():
         pygame.mixer.music.stop()
