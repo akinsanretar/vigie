@@ -14,6 +14,7 @@ import queue
 import re
 import tempfile
 import threading
+import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 
@@ -80,11 +81,43 @@ def transcrire(morceaux, groq_key):
     r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions",
                       headers={"Authorization": f"Bearer {groq_key}"},
                       files={"file": ("question.wav", tampon, "audio/wav")},
-                      data={"model": MODELE_WHISPER, "language": "fr", "prompt": VOCABULAIRE},
+                      data={"model": MODELE_WHISPER, "language": "fr", "prompt": VOCABULAIRE,
+                            "response_format": "verbose_json"},   # détaillé : avec un indice de confiance
                       timeout=60)
     if r.status_code != 200:
         raise Exception(f"Erreur de transcription {r.status_code} : {r.text}")
-    return r.json()["text"].strip()
+    resultat = r.json()
+    segments = resultat.get("segments")
+    if segments is None:
+        texte = resultat.get("text", "")
+    else:
+        # Sur du bruit, Whisper invente des phrases. Chaque segment dit à quel point
+        # c'était probablement du silence (no_speech_prob) et à quel point il est sûr (avg_logprob).
+        texte = " ".join(seg["text"] for seg in segments
+                         if seg.get("no_speech_prob", 0) < SEUIL_SILENCE and seg.get("avg_logprob", 0) > SEUIL_DOUTE)
+    return "" if est_hallucination(texte) else texte.strip()
+
+
+SEUIL_SILENCE = 0.6    # au-dessus : le segment était sans doute du silence ou du bruit
+SEUIL_DOUTE = -1.0     # en dessous : Whisper n'était pas sûr de ce qu'il entendait
+# Les phrases que Whisper invente classiquement sur du silence (il a appris sur des vidéos sous-titrées)
+HALLUCINATIONS = ("sous-titres", "sous-titrage", "amara.org", "merci d'avoir regardé", "abonnez-vous",
+                  "merci de votre attention", "à bientôt pour une nouvelle vidéo")
+
+
+def _normaliser(texte):
+    return re.sub(r"[^\w ]", " ", texte.lower()).split()
+
+
+def est_hallucination(texte):
+    """Vrai si le texte ressemble à une invention de Whisper plutôt qu'à ce que tu as dit."""
+    bas = texte.lower().strip()
+    if not bas or any(h in bas for h in HALLUCINATIONS):
+        return True
+    # Sur du bruit, Whisper recrache souvent l'indice de vocabulaire qu'on lui a donné.
+    mots = _normaliser(texte)
+    vocabulaire = set(_normaliser(VOCABULAIRE))
+    return len(mots) >= 2 and sum(m in vocabulaire for m in mots) / len(mots) > 0.8
 
 
 class Oreille:
@@ -101,6 +134,11 @@ class Oreille:
     FIN_SILENCE = 1.0      # secondes de silence = fin de ta phrase
     DUREE_MAX = 15         # durée maximale d'une question, en secondes
     ATTENTE_MAX = 6        # si tu ne dis rien après le réveil, on abandonne
+    IGNORER_DEBUT = 0.35   # secondes ignorées au début d'une question : c'est le bip, pas ta voix
+    VOIX_MINIMALE = 0.3    # secondes de voix nécessaires : un claquement de porte ne compte pas
+    CONFIANCE_REVEIL = 0.6         # certitude exigée pour « Dis Vigie »
+    CONFIANCE_INTERRUPTION = 0.9   # bien plus stricte quand Vigie parle : sa propre voix ne doit pas la couper
+    DELAI_INTERRUPTION = 1.0       # pas d'interruption possible dans la 1re seconde de sa réponse
 
     def __init__(self, dossier_modele, sur_reveil, sur_question, sur_interruption):
         self._sur_reveil, self._sur_question, self._sur_interruption = sur_reveil, sur_question, sur_interruption
@@ -116,8 +154,10 @@ class Oreille:
             grammaire_ok = chercher is None or all(chercher(m) != -1 for m in ("dis", "vigie", "stop"))
             self._reco = (vosk.KaldiRecognizer(modele, TAUX, json.dumps(self.GRAMMAIRE)) if grammaire_ok
                           else vosk.KaldiRecognizer(modele, TAUX))
+            self._reco.SetWords(True)   # chaque mot reconnu arrive avec son indice de confiance
             self.reveil_disponible = True
         self.mode = "veille"
+        self._debut_mode = time.monotonic()
         self.niveau = 0.0
         self._bruit = 0.02          # niveau du bruit de fond de la pièce, appris en continu
         self._finir = False
@@ -135,7 +175,8 @@ class Oreille:
             self._reco.Reset()
         if mode == "question":
             self._morceaux, self._duree, self._silence, self._a_parle, self._finir = [], 0.0, 0.0, False, False
-            self._pic = 0.0
+            self._pic, self._voix = 0.0, 0.0
+        self._debut_mode = time.monotonic()
         self.mode = mode
 
     def terminer_question(self):
@@ -144,6 +185,15 @@ class Oreille:
 
     def _entend_vigie(self, texte):
         return any(m in texte for m in ("vigie", "vigi", "vichy"))
+
+    def _mot_vigie_sur(self, resultat, confiance):
+        """Le mot « vigie » a-t-il été entendu avec assez de certitude ?
+        Avec une grammaire de 3 expressions, Vosk range presque n'importe quel son dans l'une d'elles :
+        sans ce contrôle, n'importe quel bruit (ou la voix de Vigie) devient « vigie »."""
+        mots = resultat.get("result")
+        if mots is None:   # pas de détail par mot (ancienne version de Vosk) : on se fie au texte
+            return self._entend_vigie(resultat.get("text", ""))
+        return any(self._entend_vigie(m["word"]) and m.get("conf", 0) >= confiance for m in mots)
 
     def _boucle(self):
         while True:
@@ -154,25 +204,34 @@ class Oreille:
             if mode in ("veille", "attente", "coupe"):
                 self._bruit = 0.9 * self._bruit + 0.1 * volume      # on apprend le bruit de fond de la pièce
             if mode in ("veille", "parole") and self._reco:
-                fini = self._reco.AcceptWaveform(bloc.tobytes())
-                res = json.loads(self._reco.Result() if fini else self._reco.PartialResult())
-                texte = res.get("text") or res.get("partial") or ""
-                if mode == "veille" and "dis" in texte and self._entend_vigie(texte):
+                # On ne décide que sur un résultat FINAL (fin d'une expression), qui porte la confiance
+                # de chaque mot. Les résultats partiels, plus rapides, déclenchaient trop de fausses alertes.
+                if not self._reco.AcceptWaveform(bloc.tobytes()):
+                    continue
+                res = json.loads(self._reco.Result())
+                texte = res.get("text", "")
+                if mode == "veille" and "dis" in texte and self._mot_vigie_sur(res, self.CONFIANCE_REVEIL):
                     self.changer_mode("question")
                     self._sur_reveil()
-                elif mode == "parole" and self._entend_vigie(texte):
+                elif (mode == "parole" and time.monotonic() - self._debut_mode > self.DELAI_INTERRUPTION
+                      and self._mot_vigie_sur(res, self.CONFIANCE_INTERRUPTION)):
                     self.changer_mode("question")
                     self._sur_interruption()
             elif mode == "question":
-                self._morceaux.append(bloc)
                 duree = len(bloc) / TAUX
                 self._duree += duree
+                if self._duree <= self.IGNORER_DEBUT:   # le bip de réveil ne doit pas compter comme ta voix
+                    continue
+                self._morceaux.append(bloc)
                 # Tu parles si c'est nettement plus fort que le bruit de la pièce
                 # ET pas trop loin du volume de ta voix depuis le début de la question.
                 parle = volume > max(0.04, self._bruit * 3, self._pic * 0.3)
                 self._pic = max(self._pic * 0.99, volume)
                 if parle:
-                    self._a_parle, self._silence = True, 0.0
+                    self._voix += duree
+                    self._silence = 0.0
+                    if self._voix >= self.VOIX_MINIMALE:   # assez de voix : c'est bien toi qui parles
+                        self._a_parle = True
                 else:
                     self._silence += duree
                 fin = (self._finir or (self._a_parle and self._silence >= self.FIN_SILENCE)
