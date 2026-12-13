@@ -9,6 +9,10 @@ PATIENCE_NUIT = 180
 # L'offre gratuite de Groq refuse une demande de plus de 8 000 « tokens » (morceaux de mots) :
 # on garde la mémoire de travail sous 14 000 caractères, environ 4 500 tokens, consignes en plus.
 BUDGET_NUIT = 14000
+RELANCES = 2
+RELANCE_SANS_PROPOSITION = ("Ta mission n'est pas terminée : tu n'as encore rien déposé avec proposer_sujet. "
+                            "Continue : cherche des actualités de moins de 7 jours et propose les meilleures. "
+                            "Si tu n'en trouves vraiment aucune, explique pourquoi dans ton mot du matin.")
 
 
 def lancer_nuit():
@@ -25,14 +29,21 @@ def lancer_nuit():
             stockage.journal(f"{membre.nom} commence.")
             resultat = {"nom": membre.nom, "metier": membre.metier}
             try:
-                mot, _ = boucle(membre.instructions(),
-                                [{"role": "user", "content": "Commence ton travail de la nuit."}],
-                                fiches(membre.outils),
-                                evenement=lambda nom, args, qui=membre.nom: stockage.journal(f"{qui} -> {nom} {args}"),
-                                tours_max=membre.tours_max,
-                                patience=PATIENCE_NUIT,
-                                budget=BUDGET_NUIT)
-                resultat["mot"] = mot
+                conversation = [{"role": "user", "content": "Commence ton travail de la nuit."}]
+                for relance in range(RELANCES + 1):
+                    mot, conversation = boucle(
+                        membre.instructions(), conversation, fiches(membre.outils),
+                        evenement=lambda nom, args, qui=membre.nom: stockage.journal(f"{qui} -> {nom} {args}"),
+                        tours_max=membre.tours_max, patience=PATIENCE_NUIT, budget=BUDGET_NUIT)
+                    a_propose = any(p["id"] not in avant for p in stockage.toute_la_file())
+                    if a_propose and mot != "C'est fait.":
+                        break
+                    # Un agent autonome vérifie que la mission est remplie avant de rendre la main.
+                    # Personne n'est là pour le relancer : c'est le chef d'orchestre qui s'en charge.
+                    stockage.journal(f"{membre.nom} a rendu la main trop tôt : relance n°{relance + 1}.")
+                    conversation.append({"role": "user", "content": RELANCE_SANS_PROPOSITION if not a_propose
+                                         else "Termine par ton mot du matin : 2 à 3 phrases sur la tendance de la nuit."})
+                resultat["mot"] = mot if mot != "C'est fait." else "Pas de mot du matin cette fois."
             except Exception as e:   # un membre en panne n'empêche pas les autres de travailler
                 resultat["erreur"] = str(e)
                 stockage.journal(f"{membre.nom} a échoué : {e}")
