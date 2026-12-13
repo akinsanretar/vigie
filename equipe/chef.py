@@ -4,6 +4,9 @@ from outils import fiches
 from . import stockage
 from .membres import MEMBRES
 
+# La nuit, personne n'attend : si Groq demande de ralentir, on accepte jusqu'à 3 minutes d'attente.
+PATIENCE_NUIT = 180
+
 
 def lancer_nuit():
     """Fait travailler toute l'équipe. Renvoie le rapport, ou None si une équipe travaille déjà."""
@@ -23,7 +26,8 @@ def lancer_nuit():
                                 [{"role": "user", "content": "Commence ton travail de la nuit."}],
                                 fiches(membre.outils),
                                 evenement=lambda nom, args, qui=membre.nom: stockage.journal(f"{qui} -> {nom} {args}"),
-                                tours_max=membre.tours_max)
+                                tours_max=membre.tours_max,
+                                patience=PATIENCE_NUIT)
                 resultat["mot"] = mot
             except Exception as e:   # un membre en panne n'empêche pas les autres de travailler
                 resultat["erreur"] = str(e)

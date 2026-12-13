@@ -3,12 +3,14 @@ import html
 import ipaddress
 import re
 import socket
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import feedparser
 import requests
 
+from api_groq import attente_conseillee
 from config import EFFORT, FINNHUB_KEY, GROQ_KEY, MODELES
 from . import entier, outil, texte
 
@@ -125,17 +127,12 @@ def lire_veille(mots_cles="", jours=2):
        requete=texte("La question à chercher, formulée complètement, ex : "
                      "« résultat du dernier match du PSG en Ligue 1 »"))
 def rechercher_web(requete):
-    r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                      headers={"Authorization": f"Bearer {GROQ_KEY}"},
-                      json={"model": MODELES[0], "reasoning_effort": EFFORT,
-                            "tool_choice": "required", "tools": [{"type": "browser_search"}],
-                            "messages": [
-                                {"role": "system", "content":
-                                    f"Nous sommes le {datetime.now().strftime('%d/%m/%Y')}. Cherche sur le web, "
-                                    "puis réponds en français, de façon factuelle et concise (10 lignes max). "
-                                    "Termine par la liste des sources : nom du site et adresse."},
-                                {"role": "user", "content": requete}]},
-                      timeout=90)
+    for essai in range(4):
+        r = _chercher(requete)
+        attente = attente_conseillee(r) if r.status_code == 429 else None
+        if attente is None or attente > 45:
+            break
+        time.sleep(attente + 0.5)   # Groq demande de ralentir : on patiente un peu, puis on réessaie
     if r.status_code != 200:
         return {"erreur": f"Recherche indisponible ({r.status_code})"}
     message = r.json()["choices"][0]["message"]
@@ -145,6 +142,21 @@ def rechercher_web(requete):
         resultats = (appel.get("search_results") or {}).get("results") or []
         sources += [{"titre": s.get("title", ""), "lien": s.get("url", "")} for s in resultats[:5]]
     return {"reponse": reponse, "sources": sources, "rappel": RAPPEL}
+
+
+def _chercher(requete):
+    return requests.post("https://api.groq.com/openai/v1/chat/completions",
+                      headers={"Authorization": f"Bearer {GROQ_KEY}"},
+                      json={"model": MODELES[0], "reasoning_effort": EFFORT,
+                            "tool_choice": "required", "tools": [{"type": "browser_search"}],
+                            "messages": [
+                                {"role": "system", "content":
+                                    f"Nous sommes le {datetime.now().strftime('%d/%m/%Y')}. Cherche sur le web, "
+                                    "puis réponds en français, de façon factuelle et concise (10 lignes max). "
+                                    "Donne la date de chaque information. "
+                                    "Termine par la liste des sources : nom du site et adresse."},
+                                {"role": "user", "content": requete}]},
+                      timeout=90)
 
 
 # ---------- LIRE UNE PAGE ----------

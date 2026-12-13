@@ -9,6 +9,7 @@ import time
 
 import requests
 
+from api_groq import attente_conseillee
 from config import EFFORT, GROQ_KEY, MODELES
 from outils import en_texte, executer, lire_arguments
 
@@ -17,11 +18,17 @@ class CerveauIndisponible(Exception):
     pass
 
 
-def appeler_cerveau(messages, outils):
-    """Essaie chaque modèle de la liste : si le premier est saturé ou en panne, on passe au suivant."""
+def appeler_cerveau(messages, outils, patience=0):
+    """Essaie chaque modèle de la liste : si le premier est saturé ou en panne, on passe au suivant.
+
+    patience = combien de secondes on accepte d'attendre au total quand Groq dit « trop vite » (429).
+    Pour toi, en direct, on n'attend pas : on change de modèle. La nuit, personne n'attend :
+    mieux vaut patienter une minute que d'abandonner le travail."""
     derniere_erreur = ""
     for modele in MODELES:
-        for essai in range(2):
+        essais = 0
+        while essais < 6:
+            essais += 1
             try:
                 r = requests.post("https://api.groq.com/openai/v1/chat/completions",
                                   headers={"Authorization": f"Bearer {GROQ_KEY}"},
@@ -35,10 +42,22 @@ def appeler_cerveau(messages, outils):
             if r.status_code == 200:
                 return r.json()["choices"][0]["message"]
             derniere_erreur = f"erreur {r.status_code} : {r.text[:200]}"
-            if r.status_code == 429 or r.status_code >= 500:   # saturé ou en panne : on réessaie, puis on change
-                time.sleep(1.5 * (essai + 1))
-                continue
-            if r.status_code == 400 and "tool" in r.text.lower():
+            if r.status_code == 429:
+                attente = attente_conseillee(r)
+                if attente is not None and attente <= patience:
+                    patience -= attente
+                    time.sleep(attente + 0.5)
+                    continue
+                if essais < 2 and patience == 0:
+                    time.sleep(1.5)
+                    continue
+                break   # attente trop longue (quota du jour épuisé...) : on tente le modèle suivant
+            if r.status_code >= 500:   # panne passagère : on réessaie un peu
+                time.sleep(1.5 * essais)
+                if essais < 2:
+                    continue
+                break
+            if r.status_code == 400 and "tool" in r.text.lower() and essais < 2:
                 continue   # le modèle a mal formulé un appel d'outil : un nouvel essai suffit souvent
             break          # autre erreur (clé invalide...) : inutile d'insister avec ce modèle
     raise CerveauIndisponible(f"Le cerveau ne répond pas : {derniere_erreur}")
@@ -57,19 +76,20 @@ def ne_rien_afficher(nom, args):
     pass
 
 
-def boucle(instructions, conversation, outils, evenement=ne_rien_afficher, tours_max=10, vue=None):
+def boucle(instructions, conversation, outils, evenement=ne_rien_afficher, tours_max=10, vue=None, patience=0):
     """Fait travailler un agent jusqu'à ce qu'il réponde sans demander d'outil.
 
     instructions : texte, ou fonction qui le fabrique (reconstruit à chaque tour)
     conversation : liste de messages ; on y ajoute les appels d'outils et la réponse finale
     outils       : les fiches des outils prêtés à CET agent (et à lui seul)
     vue          : facultatif, transforme la conversation avant envoi (raccourcir, dater...)
+    patience     : secondes d'attente acceptées si Groq demande de ralentir (utile la nuit)
     Renvoie (texte final, conversation complétée)."""
     permis = {o["function"]["name"] for o in outils}
     for _ in range(tours_max):
         consigne = instructions() if callable(instructions) else instructions
         messages = [{"role": "system", "content": consigne}] + (vue(conversation) if vue else conversation)
-        reponse = appeler_cerveau(messages, outils)
+        reponse = appeler_cerveau(messages, outils, patience)
         if not reponse.get("tool_calls"):
             texte = nettoyer_markdown(reponse.get("content") or "").strip() or "C'est fait."
             conversation.append({"role": "assistant", "content": texte})
