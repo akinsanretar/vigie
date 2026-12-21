@@ -99,10 +99,12 @@ def lire_notes(recherche="", carnet=""):
 
 
 # ---------- PRÉSENTATIONS (PowerPoint) ----------
-THEMES = {   # fond, titre, texte, accent — le thème sombre reprend les couleurs de Vigie
-    "sombre": ("0B1626", "FFFFFF", "C9D6E8", "7FE3D4"),
-    "clair": ("FFFFFF", "0B1626", "33415C", "FF6B4A"),
+# Chaque thème : fond, titre, texte, accent, fond des cartes, bordure des cartes, texte discret
+THEMES = {
+    "sombre": ("0B1626", "FFFFFF", "C9D6E8", "7FE3D4", "12233A", "1F3A52", "6F8FA8"),
+    "clair": ("FFFFFF", "0B1626", "33415C", "E8553A", "F3F6F9", "DDE3EA", "8A97A8"),
 }
+POLICE = "Segoe UI"
 
 
 def _couleur(hexa):
@@ -115,12 +117,28 @@ def _fond(diapo, hexa):
     remplissage.fore_color.rgb = _couleur(hexa)
 
 
+def _forme(diapo, type_, x, y, l, h, remplissage=None, bordure=None):
+    f = diapo.shapes.add_shape(type_, Inches(x), Inches(y), Inches(l), Inches(h))
+    if remplissage:
+        f.fill.solid()
+        f.fill.fore_color.rgb = _couleur(remplissage)
+    else:
+        f.fill.background()
+    if bordure:
+        f.line.color.rgb = _couleur(bordure)
+        f.line.width = Pts(1.25)
+    else:
+        f.line.fill.background()
+    f.shadow.inherit = False
+    return f
+
+
 def _zone(diapo, x, y, l, h, texte_, taille, couleur, gras=False):
     cadre = diapo.shapes.add_textbox(Inches(x), Inches(y), Inches(l), Inches(h)).text_frame
     cadre.word_wrap = True
     p = cadre.paragraphs[0]
     p.text, p.font.size, p.font.bold = texte_, Pts(taille), gras
-    p.font.color.rgb, p.font.name = _couleur(couleur), "Segoe UI"
+    p.font.color.rgb, p.font.name = _couleur(couleur), POLICE
     return cadre
 
 
@@ -136,9 +154,42 @@ def _puce(paragraphe, couleur):
     pPr.append(pPr.makeelement(qn("a:buChar"), {"char": "▸"}))
 
 
+def _cartes(diapo, points, theme):
+    """2 à 4 points : une carte numérotée par idée, plus lisible qu'une liste à puces."""
+    fond, c_titre, c_texte, accent, carte, bord, discret = theme
+    n = len(points)
+    colonnes = 2 if n == 4 else n
+    lignes = 2 if n == 4 else 1
+    x0, y0, largeur, hauteur, ecart = 0.9, 2.15, 11.53, 4.55, 0.3
+    l = (largeur - ecart * (colonnes - 1)) / colonnes
+    h = (hauteur - ecart * (lignes - 1)) / lignes
+    taille = 20 if lignes == 2 else 26 if n == 2 else 23   # le texte grandit quand la carte est haute
+    for i, point in enumerate(points):
+        x, y = x0 + (i % colonnes) * (l + ecart), y0 + (i // colonnes) * (h + ecart)
+        _forme(diapo, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, l, h, carte, bord).adjustments[0] = 0.08
+        _forme(diapo, MSO_SHAPE.RECTANGLE, x + 0.35, y + 0.38, 0.06, 0.5, accent)
+        _zone(diapo, x + 0.55, y + 0.3, 1.5, 0.6, f"{i + 1:02d}", 22, accent, gras=True)
+        _zone(diapo, x + 0.35, y + (0.92 if lignes == 2 else 1.15), l - 0.7, h - 1.1, point, taille, c_texte)
+
+
+def _liste(diapo, points, theme):
+    """5 points ou plus : une liste à puces, dont la taille du texte s'adapte à la longueur."""
+    fond, c_titre, c_texte, accent, *_ = theme
+    longueur = sum(len(p) for p in points)
+    taille = 24 if longueur < 300 else 20 if longueur < 500 else 17
+    cadre = diapo.shapes.add_textbox(Inches(0.9), Inches(2.1), Inches(11.5), Inches(4.8)).text_frame
+    cadre.word_wrap = True
+    for i, point in enumerate(points):
+        p = cadre.paragraphs[0] if i == 0 else cadre.add_paragraph()
+        p.text, p.font.size, p.font.name = point, Pts(taille), POLICE
+        p.font.color.rgb = _couleur(c_texte)
+        p.space_after = Pts(16)
+        _puce(p, accent)
+
+
 @outil("Crée une présentation PowerPoint (.pptx) complète et l'ouvre. Rédige toi-même un contenu de qualité : "
-       "un titre par diapo, 3 à 5 points courts et concrets, et des notes d'orateur si c'est utile. "
-       "Par défaut 6 à 8 diapos, en terminant par une diapo de conclusion.",
+       "un titre par diapo, 2 à 4 points courts et concrets par diapo (ils s'affichent en cartes numérotées), "
+       "et des notes d'orateur si c'est utile. Par défaut 6 à 8 diapos, en terminant par une diapo de conclusion.",
        titre=texte("Titre de la présentation"),
        sous_titre=texte("Facultatif. Sous-titre de la diapo de couverture.", facultatif=True),
        diapos=liste("Les diapos de contenu, dans l'ordre (sans la couverture).", {
@@ -149,44 +200,40 @@ def _puce(paragraphe, couleur):
            "required": ["titre", "points"]}),
        theme=texte("Facultatif. « sombre » (par défaut) ou « clair ».", facultatif=True))
 def creer_presentation(titre, diapos, sous_titre="", theme="sombre"):
-    fond, c_titre, c_texte, accent = THEMES.get(theme, THEMES["sombre"])
+    couleurs = THEMES.get(theme, THEMES["sombre"])
+    fond, c_titre, c_texte, accent, carte, bord, discret = couleurs
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)   # format 16:9
     vide = prs.slide_layouts[6]
 
-    # Couverture
+    # Couverture : cercles concentriques en écho au radar de Vigie
     d = prs.slides.add_slide(vide)
     _fond(d, fond)
-    barre = d.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.9), Inches(3.0), Inches(1.2), Inches(0.08))
-    barre.fill.solid()
-    barre.fill.fore_color.rgb = _couleur(accent)
-    barre.line.fill.background()
-    _zone(d, 0.9, 3.25, 11.5, 1.6, titre, 44, c_titre, gras=True)
+    for k, r in enumerate((4.6, 3.5, 2.4, 1.3)):
+        _forme(d, MSO_SHAPE.OVAL, 10.4 - r / 2, 3.75 - r / 2, r, r, None, bord if k else accent)
+    _forme(d, MSO_SHAPE.OVAL, 10.4 - 0.22, 3.75 - 0.22, 0.44, 0.44, accent)
+    _forme(d, MSO_SHAPE.RECTANGLE, 0.9, 2.55, 1.2, 0.08, accent)
+    cadre = _zone(d, 0.9, 2.8, 7.6, 2.4, titre, 46, c_titre, gras=True)
+    cadre.paragraphs[0].line_spacing = 0.95
     if sous_titre:
-        _zone(d, 0.9, 4.8, 11.5, 0.8, sous_titre, 22, c_texte)
-    _zone(d, 0.9, 6.6, 11.5, 0.4, datetime.now().strftime("%d/%m/%Y"), 12, accent)
+        _zone(d, 0.9, 5.0, 7.2, 1.0, sous_titre, 20, c_texte)
+    _zone(d, 0.9, 6.55, 8.0, 0.4, f"{datetime.now().strftime('%d/%m/%Y')}  ·  préparé avec Vigie", 12, discret)
 
     # Contenu
+    total = len(diapos) + 1
     for numero, diapo in enumerate(diapos, start=2):
         d = prs.slides.add_slide(vide)
         _fond(d, fond)
-        _zone(d, 0.9, 0.6, 11.5, 1.0, diapo.get("titre", ""), 32, c_titre, gras=True)
-        trait = d.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.9), Inches(1.55), Inches(0.9), Inches(0.06))
-        trait.fill.solid()
-        trait.fill.fore_color.rgb = _couleur(accent)
-        trait.line.fill.background()
-        points = diapo.get("points", [])[:7]
-        longueur = sum(len(p) for p in points)
-        taille = 22 if longueur < 300 else 19 if longueur < 500 else 16   # le texte rétrécit s'il est long
-        cadre = d.shapes.add_textbox(Inches(0.9), Inches(2.0), Inches(11.5), Inches(4.8)).text_frame
-        cadre.word_wrap = True
-        for i, point in enumerate(points):
-            p = cadre.paragraphs[0] if i == 0 else cadre.add_paragraph()
-            p.text, p.font.size, p.font.name = point, Pts(taille), "Segoe UI"
-            p.font.color.rgb = _couleur(c_texte)
-            p.space_after = Pts(14)
-            _puce(p, accent)
-        _zone(d, 12.2, 6.9, 0.8, 0.4, str(numero), 11, accent)
+        _forme(d, MSO_SHAPE.RECTANGLE, 0, 0, 0.12, 7.5, accent)                    # liseré à gauche
+        _zone(d, 0.9, 0.55, 11.5, 1.0, diapo.get("titre", ""), 34, c_titre, gras=True)
+        _forme(d, MSO_SHAPE.RECTANGLE, 0.9, 1.55, 0.9, 0.06, accent)
+        points = [p for p in diapo.get("points", []) if p.strip()][:7]
+        if 2 <= len(points) <= 4:
+            _cartes(d, points, couleurs)
+        else:
+            _liste(d, points, couleurs)
+        _zone(d, 0.9, 6.95, 8.0, 0.35, titre, 11, discret)                         # pied de page
+        _zone(d, 11.4, 6.95, 1.1, 0.35, f"{numero} / {total}", 11, discret).paragraphs[0].alignment = 3
         if diapo.get("notes"):
             d.notes_slide.notes_text_frame.text = diapo["notes"]
 
