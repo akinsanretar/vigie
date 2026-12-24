@@ -131,12 +131,14 @@ def afficher_outil(nom, args):
     print(f"  🔧 {nom}({args})")
 
 
-def agent(question, historique, evenement=afficher_outil):
+def agent(question, historique, evenement=afficher_outil, patience=0):
     """historique = tout le fil des conversations (le cerveau n'en voit que la fin, via pour_le_cerveau).
-    evenement = qui prévenir quand Vigie utilise une main (le terminal, ou l'interface)."""
+    evenement = qui prévenir quand Vigie utilise une main (le terminal, ou l'interface).
+    patience = secondes d'attente acceptées si Groq demande de ralentir (utile pour le banc d'essai)."""
     historique = historique + [{"role": "user", "content": question,
                                 "quand": datetime.now().strftime(FORMAT_DATE)}]
-    texte, historique = boucle(construire_instructions, historique, fiches(), evenement, vue=pour_le_cerveau)
+    texte, historique = boucle(construire_instructions, historique, fiches(), evenement, vue=pour_le_cerveau,
+                              patience=patience)
     texte = re.sub(r"^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}\]\s*", "", texte) or "C'est fait."
     if historique[-1]["role"] == "assistant":
         historique[-1]["content"] = texte

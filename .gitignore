@@ -228,3 +228,4 @@ historique_vigie.json
 
 # Vigie : modèles de reconnaissance vocale téléchargés (trop lourds pour Git)
 modeles/
+evaluation/resultats/
